@@ -51,6 +51,12 @@ public partial class SettingsWindow : Window
         Closed += (_, _) => _previewTimer.Stop();
     }
 
+    public void UpdateActiveSource(string label)
+    {
+        if (ActiveSourceLabel != null)
+            ActiveSourceLabel.Text = label;
+    }
+
     private void RenderPreview()
     {
         var renderer = RendererRegistry.GetById(_settings.ActiveStyleId);

@@ -135,8 +135,10 @@ public partial class App : Application
         Dispatcher.UIThread.Post(() =>
         {
             _currentTrack = track;
+            string label = track.IsEmpty ? "Idle — No active media" : $"{track.Artist} — {track.Title}";
             if (_trackMenuItem != null)
-                _trackMenuItem.Header = track.IsEmpty ? "Idle — No active media" : $"{track.Artist} — {track.Title}";
+                _trackMenuItem.Header = label;
+            _settingsWindow?.UpdateActiveSource(track.IsEmpty ? "Sample Preview" : label);
             // Phase 2 integration: Brother's LyricsService + AlbumPalette plug in here
             TickRender();
         });
@@ -214,7 +216,8 @@ public partial class App : Application
             _settingsWindow.Activate();
             return;
         }
-        _settingsWindow = new SettingsWindow(_settings);
+        _settingsWindow = new SettingsWindow(_settings) { Icon = _tray?.Icon };
+        _settingsWindow.UpdateActiveSource(_currentTrack.IsEmpty ? "Sample Preview" : $"{_currentTrack.Artist} — {_currentTrack.Title}");
         _settingsWindow.SettingsChanged += () => TickRender();
         _settingsWindow.DragModeRequested += ToggleDragMode;
         _settingsWindow.Show();
