@@ -1,0 +1,13 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.suo
+*.userprefs
+publish/
+dist/
+.tmp/
+.arena/
+TestResults/
+*.log

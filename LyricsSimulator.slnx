@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/LyricsSimulator.Core/LyricsSimulator.Core.csproj" />
+    <Project Path="src/LyricsSimulator.App/LyricsSimulator.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/LyricsSimulator.Tests/LyricsSimulator.Tests.csproj" />
+  </Folder>
+</Solution>

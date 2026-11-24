@@ -1,0 +1,114 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:ui="using:LyricsSimulator.App.UI"
+        xmlns:render="using:LyricsSimulator.Core.Rendering"
+        x:Class="LyricsSimulator.App.UI.SettingsWindow"
+        Title="Lyrics Simulator — Studio"
+        Width="900"
+        Height="560"
+        MinWidth="760"
+        MinHeight="480"
+        Background="#101114"
+        Foreground="#F3F4F6"
+        WindowStartupLocation="CenterScreen">
+  <Grid ColumnDefinitions="240,*">
+    <!-- Left Rail: Editorial Style Index & Toggles -->
+    <Border Grid.Column="0" Background="#14161B" BorderBrush="#24272F" BorderThickness="0,0,1,0" Padding="20">
+      <StackPanel Spacing="18">
+        <StackPanel Spacing="2">
+          <TextBlock Text="LYRICS SIMULATOR" FontSize="11" FontWeight="SemiBold" LetterSpacing="1.6" Foreground="#E5A93C" />
+          <TextBlock Text="Studio Monitor" FontSize="20" FontWeight="SemiBold" Foreground="#F3F4F6" />
+        </StackPanel>
+
+        <Border Height="1" Background="#24272F" />
+
+        <StackPanel Spacing="6">
+          <TextBlock Text="VISUAL STYLES" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.4" Foreground="#7A8190" />
+          <ListBox x:Name="StyleList"
+                   Background="Transparent"
+                   BorderThickness="0"
+                   SelectionChanged="OnStyleSelectionChanged">
+            <ListBox.ItemTemplate>
+              <DataTemplate x:DataType="render:ILyricRenderer">
+                <TextBlock Text="{Binding DisplayName}" FontSize="13" Padding="4,6" />
+              </DataTemplate>
+            </ListBox.ItemTemplate>
+          </ListBox>
+        </StackPanel>
+
+        <Border Height="1" Background="#24272F" />
+
+        <StackPanel Spacing="10">
+          <TextBlock Text="BEHAVIOR" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.4" Foreground="#7A8190" />
+          <CheckBox x:Name="AlbumPaletteCheck" Content="Album Art Accent" Click="OnOptionChanged" FontSize="12" />
+          <CheckBox x:Name="FullscreenHideCheck" Content="Pause in Fullscreen" Click="OnOptionChanged" FontSize="12" />
+          <CheckBox x:Name="NetEaseCheck" Content="NetEase .yrc Fallback" Click="OnOptionChanged" FontSize="12" />
+          <CheckBox x:Name="StartupCheck" Content="Start with Windows" Click="OnStartupChanged" FontSize="12" />
+        </StackPanel>
+
+        <Border Height="1" Background="#24272F" />
+
+        <StackPanel Spacing="4">
+          <TextBlock Text="HOTKEYS" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.4" Foreground="#7A8190" />
+          <TextBlock Text="Ctrl+Alt+L   Drag / Lock" FontSize="11" FontFamily="Consolas" Foreground="#9CA3AF" />
+          <TextBlock Text="Ctrl+Alt+H   Show / Hide" FontSize="11" FontFamily="Consolas" Foreground="#9CA3AF" />
+        </StackPanel>
+      </StackPanel>
+    </Border>
+
+    <!-- Right Stage: Live Shared Skia Preview + Calibration -->
+    <Grid Grid.Column="1" RowDefinitions="Auto,*,Auto" Margin="24">
+      <Grid Grid.Row="0" ColumnDefinitions="*,Auto" Margin="0,0,0,12">
+        <TextBlock Text="STAGE PREVIEW" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.4" Foreground="#7A8190" VerticalAlignment="Center" />
+        <TextBlock x:Name="ActiveSourceLabel" Grid.Column="1" Text="Sample Preview" FontSize="11" FontFamily="Consolas" Foreground="#9CA3AF" />
+      </Grid>
+
+      <!-- Live Stage -->
+      <Border Grid.Row="1" Background="#0B0C0E" BorderBrush="#24272F" BorderThickness="1" CornerRadius="8" Padding="8">
+        <ui:LyricCanvasControl x:Name="PreviewCanvas" />
+      </Border>
+
+      <!-- Calibration Controls -->
+      <StackPanel Grid.Row="2" Spacing="14" Margin="0,16,0,0">
+        <Grid ColumnDefinitions="Auto,*,Auto" VerticalAlignment="Center">
+          <Button x:Name="PreviewPlayBtn" Grid.Column="0" Content="Pause" Click="OnTogglePreviewPlay" Padding="12,5" FontSize="12" Background="#1A1D24" Foreground="#F3F4F6" BorderBrush="#2A2E39" BorderThickness="1" Margin="0,0,12,0" />
+          <Slider x:Name="ScrubSlider" Grid.Column="1" Minimum="0" Maximum="10200" Value="4200" ValueChanged="OnScrubChanged" />
+          <TextBlock x:Name="ScrubTimeText" Grid.Column="2" Text="00:04.2 / 00:10.2" FontFamily="Consolas" FontSize="11" Foreground="#9CA3AF" VerticalAlignment="Center" Margin="12,0,0,0" />
+        </Grid>
+
+        <Border Height="1" Background="#24272F" />
+
+        <Grid ColumnDefinitions="*,*" RowDefinitions="Auto,Auto" ColumnSpacing="24" RowSpacing="12">
+          <StackPanel Grid.Row="0" Grid.Column="0" Spacing="4">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="Font Scale" FontSize="12" Foreground="#9CA3AF" />
+              <TextBlock x:Name="FontScaleText" Grid.Column="1" Text="1.00x" FontFamily="Consolas" FontSize="12" Foreground="#F3F4F6" />
+            </Grid>
+            <Slider x:Name="FontScaleSlider" Minimum="0.7" Maximum="1.6" Value="1.0" ValueChanged="OnCalibrationChanged" />
+          </StackPanel>
+
+          <StackPanel Grid.Row="0" Grid.Column="1" Spacing="4">
+            <Grid ColumnDefinitions="*,Auto">
+              <TextBlock Text="Backdrop Opacity" FontSize="12" Foreground="#9CA3AF" />
+              <TextBlock x:Name="OpacityText" Grid.Column="1" Text="28%" FontFamily="Consolas" FontSize="12" Foreground="#F3F4F6" />
+            </Grid>
+            <Slider x:Name="OpacitySlider" Minimum="0.0" Maximum="0.85" Value="0.28" ValueChanged="OnCalibrationChanged" />
+          </StackPanel>
+
+          <StackPanel Grid.Row="1" Grid.Column="0" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+            <TextBlock Text="Sync Offset:" FontSize="12" Foreground="#9CA3AF" VerticalAlignment="Center" />
+            <Button Content="-50ms" Click="OnOffsetEarlier" Padding="8,4" FontSize="11" Background="#1A1D24" BorderBrush="#2A2E39" BorderThickness="1" />
+            <TextBlock x:Name="SyncOffsetText" Text="+0 ms" FontFamily="Consolas" FontSize="12" Foreground="#E5A93C" VerticalAlignment="Center" MinWidth="56" TextAlignment="Center" />
+            <Button Content="+50ms" Click="OnOffsetLater" Padding="8,4" FontSize="11" Background="#1A1D24" BorderBrush="#2A2E39" BorderThickness="1" />
+            <Button Content="Reset" Click="OnOffsetReset" Padding="8,4" FontSize="11" Background="#1A1D24" BorderBrush="#2A2E39" BorderThickness="1" />
+          </StackPanel>
+
+          <StackPanel Grid.Row="1" Grid.Column="1" Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+            <Button Content="Open Cache Folder" Click="OnOpenCacheFolder" Padding="12,5" FontSize="12" Background="#1A1D24" BorderBrush="#2A2E39" BorderThickness="1" />
+            <Button Content="Toggle Drag Mode" Click="OnToggleDragMode" Padding="12,5" FontSize="12" Background="#E5A93C" Foreground="#101114" FontWeight="SemiBold" />
+          </StackPanel>
+        </Grid>
+      </StackPanel>
+    </Grid>
+  </Grid>
+</Window>
