@@ -16,8 +16,12 @@ public sealed class RenderScratch : IDisposable
         MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 6f)
     };
 
-    public SKFont DisplayFont { get; } = new(SKTypeface.Default, 28f) { Subpixel = true };
-    public SKFont MonoFont { get; } = new(SKTypeface.FromFamilyName("Consolas"), 20f) { Subpixel = true };
+    public SKFont DisplayFont { get; } = new(
+        SKTypeface.FromFamilyName("Segoe UI Variable Display", SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright)
+        ?? SKTypeface.Default, 28f) { Subpixel = true };
+
+    public SKFont MonoFont { get; } = new(
+        SKTypeface.FromFamilyName("Cascadia Mono") ?? SKTypeface.FromFamilyName("Consolas") ?? SKTypeface.Default, 20f) { Subpixel = true };
 
     public void SetDisplayTypeface(SKTypeface? typeface)
     {

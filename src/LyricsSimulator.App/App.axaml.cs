@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
 using Avalonia.Markup.Xaml;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using LyricsSimulator.App.Platform;
 using LyricsSimulator.App.UI;
@@ -111,8 +112,17 @@ public partial class App : Application
         menu.Add(new NativeMenuItemSeparator());
         menu.Add(quitItem);
 
+        WindowIcon? trayIcon = null;
+        try
+        {
+            using var iconStream = AssetLoader.Open(new Uri("avares://LyricsSimulator.App/Assets/app.ico"));
+            trayIcon = new WindowIcon(iconStream);
+        }
+        catch { }
+
         _tray = new TrayIcon
         {
+            Icon = trayIcon,
             ToolTipText = "Lyrics Simulator",
             Menu = menu,
             IsVisible = true

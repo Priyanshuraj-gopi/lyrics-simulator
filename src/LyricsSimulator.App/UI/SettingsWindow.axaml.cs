@@ -20,6 +20,8 @@ public partial class SettingsWindow : Window
     public event Action? SettingsChanged;
     public event Action? DragModeRequested;
 
+    public SettingsWindow() : this(new AppSettings()) { }
+
     public SettingsWindow(AppSettings settings)
     {
         _settings = settings;
