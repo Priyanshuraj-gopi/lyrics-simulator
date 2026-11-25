@@ -2,31 +2,16 @@
 
 Zero-cost, zero-subscription Windows 11 desktop lyrics overlay inspired by Verci Lyrics, built with **.NET 10**, **Avalonia 12**, and **SkiaSharp**.
 
-## Architecture & Two-Developer Split
+## Features
+- **Windows Media Session Tracking (GSMTC):** Automatically follows Spotify, Apple Music, or active browser media sessions with monotonic `Stopwatch` slew/snap sync.
+- **Free Synced Lyrics + Local Cache:** Queries `lrclib.net` (with optional `NetEase .yrc` fallback) and caches editable `.lrc` sidecar files in `%LocalAppData%\LyricsSimulator\cache\`.
+- **6 Skia Visual Styles:** `Fisheye`, `Wall 3D`, `Messages`, `Codestyle`, `Branches`, and `Constellation` — all sharing the same zero-allocation `ILyricRenderer` between the overlay and the Studio live preview.
+- **Click-Through Overlay & Hardware Discipline:** `WS_EX_TRANSPARENT` click-through, `Ctrl+Alt+L` drag/calibrate mode, `Ctrl+Alt+H` show/hide, `SHQueryUserNotificationState` fullscreen auto-pause, and **0 FPS / 0% iGPU** when idle or paused.
 
-| Project | Target | Runs On | Owner |
-|---|---|---|---|
-| `src/LyricsSimulator.Core` | `net10.0` | **macOS (M5) + Windows 11** | Shared contracts; Brother owns `Engine/` (`LrcParser`, `LyricsService`, `PlaybackClock`, `AlbumPalette`) + 3 styles (`Codestyle`, `Branches`, `Constellation`) |
-| `tests/LyricsSimulator.Tests` | `net10.0` | **macOS (M5) + Windows 11** | Shared xUnit suite (`LrcAndClockTests`, `PaletteAndCacheTests`, `RendererSmokeTests`) |
-| `src/LyricsSimulator.App` | `net10.0-windows10.0.22621.0` | **Windows 11 x64** | Priyanshu owns `Platform/` (WinRT GSMTC, Win32 click-through/hotkeys/fullscreen), `UI/` (Overlay, Studio Settings, Tray), + 3 styles (`Fisheye`, `Wall3D`, `Messages`) |
-
-## Quickstart
-
-### On MacBook Air M5 (Brother + Codex)
-```bash
-# Install .NET 10 SDK (arm64) if needed: https://dotnet.microsoft.com/download/dotnet/10.0
-git pull origin main
-dotnet test tests/LyricsSimulator.Tests/LyricsSimulator.Tests.csproj
-```
-
-### On Windows 11
+## Build & Run (Windows 11)
 ```powershell
-git pull origin main
-dotnet test
+dotnet restore
+dotnet build -c Release
+dotnet test -c Release
 dotnet run --project src/LyricsSimulator.App -c Release
 ```
-
-## Git Sync Rules
-1. Always run `git fetch origin` and check `git log HEAD..origin/main --oneline` before editing or pushing.
-2. Work on `feat/*` branches (or rebase cleanly onto `origin/main` before pushing).
-3. Never edit frozen `Models/` or `ILyricRenderer.cs` without coordinating.

@@ -1,0 +1,84 @@
+using LyricsSimulator.Core.Models;
+using SkiaSharp;
+
+namespace LyricsSimulator.Core.Rendering.Styles;
+
+public sealed class CodestyleRenderer : ILyricRenderer
+{
+    public string Id => "codestyle";
+    public string DisplayName => "Codestyle";
+
+    public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
+    {
+        // Matte editor surface with 1px hairline
+        var rect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
+        scratch.FillPaint.Color = new SKColor(16, 17, 20, (byte)Math.Clamp(theme.BackdropOpacity * 255 + 115, 140, 245));
+        canvas.DrawRoundRect(rect, 8, 8, scratch.FillPaint);
+
+        scratch.StrokePaint.Color = new SKColor(36, 39, 47, 220);
+        scratch.StrokePaint.StrokeWidth = 1f;
+        canvas.DrawRoundRect(rect, 8, 8, scratch.StrokePaint);
+
+        if (frame.Lines.Count == 0)
+        {
+            FisheyeRenderer.DrawCenteredMessage(canvas, size, "// waiting for playback", theme, scratch);
+            return;
+        }
+
+        int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
+        float fontSize = 18f * theme.FontScale;
+        scratch.MonoFont.Size = fontSize;
+        float lineHeight = fontSize * 1.75f;
+        float centerY = size.Height * 0.54f;
+        float gutterX = 28f;
+        float codeX = 68f;
+
+        var accent = new SKColor(theme.AccentArgb);
+        var primary = new SKColor(theme.TextPrimaryArgb);
+        var muted = new SKColor(theme.TextMutedArgb);
+
+        for (int offset = -1; offset <= 1; offset++)
+        {
+            int idx = active + offset;
+            if (idx < 0 || idx >= frame.Lines.Count) continue;
+
+            float y = centerY + offset * lineHeight;
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, offset == 0 ? 0.85f : 0.40f);
+            canvas.DrawText($"{idx + 1:00}", gutterX, y, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);
+
+            var line = frame.Lines[idx];
+            if (offset != 0 || line.Words.Count == 0)
+            {
+                scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, 0.45f);
+                canvas.DrawText($"// {line.Text}", codeX, y, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);
+                continue;
+            }
+
+            float x = codeX;
+            float spaceW = scratch.MonoFont.MeasureText(" ");
+            for (int w = 0; w < line.Words.Count; w++)
+            {
+                string word = line.Words[w].Text;
+                float wordW = scratch.MonoFont.MeasureText(word);
+
+                if (w < frame.ActiveWordIndex)
+                    scratch.FillPaint.Color = primary;
+                else if (w == frame.ActiveWordIndex)
+                    scratch.FillPaint.Color = accent;
+                else
+                    scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, 0.55f);
+
+                canvas.DrawText(word, x, y, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);
+                x += wordW + spaceW;
+            }
+
+            // Blinking solid accent block cursor after active word
+            bool cursorOn = ((int)(frame.PositionMs / 380.0) % 2) == 0 || !frame.IsPlaying;
+            if (cursorOn)
+            {
+                scratch.FillPaint.Color = accent;
+                canvas.DrawRect(x + 2f, y - fontSize * 0.82f, 8f, fontSize * 0.96f, scratch.FillPaint);
+            }
+        }
+    }
+}

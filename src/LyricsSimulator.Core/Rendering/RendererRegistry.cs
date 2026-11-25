@@ -8,8 +8,10 @@ public static class RendererRegistry
     [
         new FisheyeRenderer(),
         new Wall3DRenderer(),
-        new MessagesRenderer()
-        // Brother's Track (Mac M5): CodestyleRenderer, BranchesRenderer, ConstellationRenderer register here
+        new MessagesRenderer(),
+        new CodestyleRenderer(),
+        new BranchesRenderer(),
+        new ConstellationRenderer()
     ];
 
     public static ILyricRenderer GetById(string? id)
