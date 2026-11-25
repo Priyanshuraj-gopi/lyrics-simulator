@@ -1,0 +1,197 @@
+using System.Globalization;
+using System.Text.RegularExpressions;
+using LyricsSimulator.Core.Models;
+
+namespace LyricsSimulator.Core.Engine;
+
+public static partial class LrcParser
+{
+    private const double MaxLineActiveMs = 8000.0;
+
+    [GeneratedRegex(@"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]")]
+    private static partial Regex LineTagRegex();
+
+    [GeneratedRegex(@"\[offset:\s*([+-]?\d+)\s*\]", RegexOptions.IgnoreCase)]
+    private static partial Regex OffsetTagRegex();
+
+    [GeneratedRegex(@"<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>([^<\r\n]*)")]
+    private static partial Regex EnhancedWordRegex();
+
+    [GeneratedRegex(@"^\[(\d+),(\d+)\](.+)$")]
+    private static partial Regex YrcLineRegex();
+
+    [GeneratedRegex(@"\((\d+),(\d+),\d+\)([^\(]*)")]
+    private static partial Regex YrcWordRegex();
+
+    public static IReadOnlyList<LyricLine> ParseLrc(string raw, double fallbackDurationMs = 0)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+
+        int globalOffsetMs = 0;
+        var offsetMatch = OffsetTagRegex().Match(raw);
+        if (offsetMatch.Success && int.TryParse(offsetMatch.Groups[1].Value, out int parsedOffset))
+            globalOffsetMs = parsedOffset;
+
+        var entries = new List<(double StartMs, string Body)>();
+
+        foreach (string rawLine in raw.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0) continue;
+
+            var matches = LineTagRegex().Matches(line);
+            if (matches.Count == 0) continue;
+
+            int lastEnd = matches[^1].Index + matches[^1].Length;
+            string body = line[lastEnd..].Trim();
+
+            foreach (Match m in matches)
+            {
+                double ts = ParseTimestampMs(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value) + globalOffsetMs;
+                entries.Add((Math.Max(0, ts), body));
+            }
+        }
+
+        if (entries.Count == 0) return [];
+        entries.Sort((a, b) => a.StartMs.CompareTo(b.StartMs));
+
+        var result = new List<LyricLine>(entries.Count);
+        for (int i = 0; i < entries.Count; i++)
+        {
+            double start = entries[i].StartMs;
+            double nextStart = i + 1 < entries.Count
+                ? entries[i + 1].StartMs
+                : (fallbackDurationMs > start ? fallbackDurationMs : start + 4000.0);
+            double end = Math.Max(start + 200.0, nextStart);
+            string body = entries[i].Body;
+
+            if (string.IsNullOrWhiteSpace(body))
+            {
+                result.Add(new LyricLine(start, end, string.Empty, []));
+                continue;
+            }
+
+            var eMatches = EnhancedWordRegex().Matches(body);
+            if (eMatches.Count > 0)
+            {
+                var words = new List<WordSpan>(eMatches.Count);
+                for (int w = 0; w < eMatches.Count; w++)
+                {
+                    var wm = eMatches[w];
+                    double wStart = Math.Max(start, ParseTimestampMs(wm.Groups[1].Value, wm.Groups[2].Value, wm.Groups[3].Value) + globalOffsetMs);
+                    double wEnd = w + 1 < eMatches.Count
+                        ? Math.Max(wStart + 40.0, ParseTimestampMs(eMatches[w + 1].Groups[1].Value, eMatches[w + 1].Groups[2].Value, eMatches[w + 1].Groups[3].Value) + globalOffsetMs)
+                        : end;
+                    string token = wm.Groups[4].Value.Trim();
+                    if (token.Length > 0) words.Add(new WordSpan(token, wStart, wEnd));
+                }
+
+                string cleanText = string.Join(' ', words.Select(x => x.Text));
+                result.Add(new LyricLine(start, end, cleanText, words));
+            }
+            else
+            {
+                var words = SynthesizeWords(body, start, end);
+                result.Add(new LyricLine(start, end, body, words));
+            }
+        }
+
+        return result;
+    }
+
+    public static IReadOnlyList<LyricLine> ParseYrc(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+
+        var result = new List<LyricLine>();
+        foreach (string rawLine in raw.Split('\n'))
+        {
+            string line = rawLine.Trim();
+            var lm = YrcLineRegex().Match(line);
+            if (!lm.Success) continue;
+
+            double start = double.Parse(lm.Groups[1].Value, CultureInfo.InvariantCulture);
+            double dur = Math.Max(100.0, double.Parse(lm.Groups[2].Value, CultureInfo.InvariantCulture));
+            string body = lm.Groups[3].Value;
+
+            var words = new List<WordSpan>();
+            foreach (Match wm in YrcWordRegex().Matches(body))
+            {
+                double wStart = double.Parse(wm.Groups[1].Value, CultureInfo.InvariantCulture);
+                double wDur = Math.Max(30.0, double.Parse(wm.Groups[2].Value, CultureInfo.InvariantCulture));
+                string token = wm.Groups[3].Value.Trim();
+                if (token.Length > 0)
+                    words.Add(new WordSpan(token, wStart, wStart + wDur));
+            }
+
+            if (words.Count > 0)
+            {
+                string text = string.Join(' ', words.Select(w => w.Text));
+                result.Add(new LyricLine(start, start + dur, text, words));
+            }
+        }
+
+        return result;
+    }
+
+    public static IReadOnlyList<LyricLine> ParsePlain(string plainText, double durationMs)
+    {
+        if (string.IsNullOrWhiteSpace(plainText)) return [];
+        string[] lines = plainText.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length == 0) return [];
+
+        double total = durationMs > 5000 ? durationMs : lines.Length * 3500.0;
+        double step = total / lines.Length;
+        var result = new List<LyricLine>(lines.Length);
+
+        for (int i = 0; i < lines.Length; i++)
+        {
+            double start = i * step;
+            double end = (i + 1) * step;
+            result.Add(new LyricLine(start, end, lines[i], SynthesizeWords(lines[i], start, end)));
+        }
+
+        return result;
+    }
+
+    public static IReadOnlyList<WordSpan> SynthesizeWords(string text, double lineStartMs, double lineEndMs)
+    {
+        string[] tokens = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 0) return [];
+
+        double span = Math.Clamp(lineEndMs - lineStartMs, 150.0, MaxLineActiveMs);
+        double[] weights = new double[tokens.Length];
+        double totalWeight = 0;
+
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            string t = tokens[i];
+            double pause = t.EndsWith(',') || t.EndsWith('.') || t.EndsWith('!') || t.EndsWith('?') ? 1.5 : 0.0;
+            weights[i] = Math.Max(1.0, t.Length) + pause;
+            totalWeight += weights[i];
+        }
+
+        var words = new List<WordSpan>(tokens.Length);
+        double cursor = lineStartMs;
+        for (int i = 0; i < tokens.Length; i++)
+        {
+            double wDur = span * (weights[i] / totalWeight);
+            double wEnd = cursor + wDur;
+            words.Add(new WordSpan(tokens[i], cursor, wEnd));
+            cursor = wEnd;
+        }
+
+        return words;
+    }
+
+    private static double ParseTimestampMs(string minStr, string secStr, string fracStr)
+    {
+        int min = int.Parse(minStr, CultureInfo.InvariantCulture);
+        int sec = int.Parse(secStr, CultureInfo.InvariantCulture);
+        int ms = 0;
+        if (fracStr.Length == 1) ms = int.Parse(fracStr, CultureInfo.InvariantCulture) * 100;
+        else if (fracStr.Length == 2) ms = int.Parse(fracStr, CultureInfo.InvariantCulture) * 10;
+        else if (fracStr.Length == 3) ms = int.Parse(fracStr, CultureInfo.InvariantCulture);
+        return (min * 60.0 + sec) * 1000.0 + ms;
+    }
+}
