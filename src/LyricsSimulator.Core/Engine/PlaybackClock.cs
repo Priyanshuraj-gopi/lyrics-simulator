@@ -3,7 +3,7 @@ using System.Diagnostics;
 namespace LyricsSimulator.Core.Engine;
 
 /// <summary>
-/// Monotonic Stopwatch playback clock with deadband, slew, and seek-snap reconciliation.
+/// Monotonic Stopwatch playback clock with PlaybackRate, deadband, slew, and seek-snap reconciliation.
 /// </summary>
 public sealed class PlaybackClock
 {
@@ -15,6 +15,7 @@ public sealed class PlaybackClock
     private readonly double _tickToMs;
 
     private bool _isPlaying;
+    private double _playbackRate = 1.0;
     private double _anchorPosMs;
     private long _anchorTicks;
     private double _durationMs;
@@ -32,21 +33,32 @@ public sealed class PlaybackClock
     public bool IsPlaying => _isPlaying;
     public double DurationMs => _durationMs;
 
-    public void UpdateFromMedia(bool isPlaying, double reportedPosMs, double durationMs, DateTimeOffset lastUpdatedUtc)
+    public void Reset()
+    {
+        _isPlaying = false;
+        _playbackRate = 1.0;
+        _anchorPosMs = 0.0;
+        _durationMs = 0.0;
+        _slewOffsetMs = 0.0;
+        _anchorTicks = _timestampProvider();
+    }
+
+    public void UpdateFromMedia(bool isPlaying, double reportedPosMs, double durationMs, DateTimeOffset lastUpdatedUtc, double playbackRate = 1.0)
     {
         long nowTicks = _timestampProvider();
         double currentPos = EvaluateRaw(nowTicks);
+        double rate = Math.Clamp(playbackRate <= 0 ? 1.0 : playbackRate, 0.25, 4.0);
 
-        // Guard against DateTimeOffset.MinValue / stale timestamps from GSMTC
         double ageMs = lastUpdatedUtc > DateTimeOffset.UnixEpoch
             ? Math.Clamp((DateTimeOffset.UtcNow - lastUpdatedUtc).TotalMilliseconds, 0.0, 60_000.0)
             : 0.0;
 
-        double targetPos = isPlaying ? reportedPosMs + ageMs : reportedPosMs;
+        double targetPos = isPlaying ? reportedPosMs + ageMs * rate : reportedPosMs;
         if (durationMs > 0) targetPos = Math.Clamp(targetPos, 0.0, durationMs);
 
         bool wasPlaying = _isPlaying;
         _isPlaying = isPlaying;
+        _playbackRate = rate;
         _durationMs = durationMs;
         _anchorTicks = nowTicks;
 
@@ -86,7 +98,7 @@ public sealed class PlaybackClock
     private double EvaluateRaw(long nowTicks)
     {
         double basePos = _isPlaying
-            ? _anchorPosMs + (nowTicks - _anchorTicks) * _tickToMs
+            ? _anchorPosMs + (nowTicks - _anchorTicks) * _tickToMs * _playbackRate
             : _anchorPosMs;
 
         if (Math.Abs(_slewOffsetMs) > 0.1)

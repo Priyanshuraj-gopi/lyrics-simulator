@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
 using LyricsSimulator.Core.Models;
 
@@ -34,7 +35,7 @@ public static partial class LrcParser
 
         var entries = new List<(double StartMs, string Body)>();
 
-        foreach (string rawLine in raw.Split('\n'))
+        foreach (string rawLine in raw.TrimStart('\uFEFF').Split('\n'))
         {
             string line = rawLine.Trim();
             if (line.Length == 0) continue;
@@ -55,15 +56,30 @@ public static partial class LrcParser
         if (entries.Count == 0) return [];
         entries.Sort((a, b) => a.StartMs.CompareTo(b.StartMs));
 
-        var result = new List<LyricLine>(entries.Count);
-        for (int i = 0; i < entries.Count; i++)
+        // Merge simultaneous duet/translation timestamps cleanly instead of collapsing the first line to 200ms
+        var merged = new List<(double StartMs, string Body)>(entries.Count);
+        foreach (var e in entries)
         {
-            double start = entries[i].StartMs;
-            double nextStart = i + 1 < entries.Count
-                ? entries[i + 1].StartMs
+            if (merged.Count > 0 && Math.Abs(merged[^1].StartMs - e.StartMs) <= 50.0)
+            {
+                if (!string.IsNullOrWhiteSpace(e.Body) && !string.Equals(merged[^1].Body, e.Body, StringComparison.Ordinal))
+                    merged[^1] = (merged[^1].StartMs, string.IsNullOrWhiteSpace(merged[^1].Body) ? e.Body : $"{merged[^1].Body} / {e.Body}");
+            }
+            else
+            {
+                merged.Add(e);
+            }
+        }
+
+        var result = new List<LyricLine>(merged.Count);
+        for (int i = 0; i < merged.Count; i++)
+        {
+            double start = merged[i].StartMs;
+            double nextStart = i + 1 < merged.Count
+                ? merged[i + 1].StartMs
                 : (fallbackDurationMs > start ? fallbackDurationMs : start + 4000.0);
             double end = Math.Max(start + 200.0, nextStart);
-            string body = entries[i].Body;
+            string body = merged[i].Body;
 
             if (string.IsNullOrWhiteSpace(body))
             {
@@ -82,12 +98,13 @@ public static partial class LrcParser
                     double wEnd = w + 1 < eMatches.Count
                         ? Math.Max(wStart + 40.0, ParseTimestampMs(eMatches[w + 1].Groups[1].Value, eMatches[w + 1].Groups[2].Value, eMatches[w + 1].Groups[3].Value) + globalOffsetMs)
                         : end;
-                    string token = wm.Groups[4].Value.Trim();
-                    if (token.Length > 0) words.Add(new WordSpan(token, wStart, wEnd));
+                    string rawToken = wm.Groups[4].Value;
+                    bool hasSpace = rawToken.Length > 0 && char.IsWhiteSpace(rawToken[^1]);
+                    string token = rawToken.Trim();
+                    if (token.Length > 0) words.Add(new WordSpan(token, wStart, wEnd, hasSpace && w < eMatches.Count - 1));
                 }
 
-                string cleanText = string.Join(' ', words.Select(x => x.Text));
-                result.Add(new LyricLine(start, end, cleanText, words));
+                result.Add(new LyricLine(start, end, JoinWords(words), words));
             }
             else
             {
@@ -104,9 +121,10 @@ public static partial class LrcParser
         if (string.IsNullOrWhiteSpace(raw)) return [];
 
         var result = new List<LyricLine>();
-        foreach (string rawLine in raw.Split('\n'))
+        foreach (string rawLine in raw.TrimStart('\uFEFF').Split('\n'))
         {
             string line = rawLine.Trim();
+            if (line.Length == 0 || line[0] == '{') continue; // Skip YRC JSON credit header lines
             var lm = YrcLineRegex().Match(line);
             if (!lm.Success) continue;
 
@@ -114,21 +132,22 @@ public static partial class LrcParser
             double dur = Math.Max(100.0, double.Parse(lm.Groups[2].Value, CultureInfo.InvariantCulture));
             string body = lm.Groups[3].Value;
 
-            var words = new List<WordSpan>();
-            foreach (Match wm in YrcWordRegex().Matches(body))
+            var matches = YrcWordRegex().Matches(body);
+            var words = new List<WordSpan>(matches.Count);
+            for (int i = 0; i < matches.Count; i++)
             {
+                var wm = matches[i];
                 double wStart = double.Parse(wm.Groups[1].Value, CultureInfo.InvariantCulture);
                 double wDur = Math.Max(30.0, double.Parse(wm.Groups[2].Value, CultureInfo.InvariantCulture));
-                string token = wm.Groups[3].Value.Trim();
+                string rawToken = wm.Groups[3].Value;
+                bool hasSpace = rawToken.Length > 0 && char.IsWhiteSpace(rawToken[^1]);
+                string token = rawToken.Trim();
                 if (token.Length > 0)
-                    words.Add(new WordSpan(token, wStart, wStart + wDur));
+                    words.Add(new WordSpan(token, wStart, wStart + wDur, hasSpace && i < matches.Count - 1));
             }
 
             if (words.Count > 0)
-            {
-                string text = string.Join(' ', words.Select(w => w.Text));
-                result.Add(new LyricLine(start, start + dur, text, words));
-            }
+                result.Add(new LyricLine(start, start + dur, JoinWords(words), words));
         }
 
         return result;
@@ -177,11 +196,24 @@ public static partial class LrcParser
         {
             double wDur = span * (weights[i] / totalWeight);
             double wEnd = cursor + wDur;
-            words.Add(new WordSpan(tokens[i], cursor, wEnd));
+            words.Add(new WordSpan(tokens[i], cursor, wEnd, TrailingSpace: i < tokens.Length - 1));
             cursor = wEnd;
         }
 
         return words;
+    }
+
+    private static string JoinWords(IReadOnlyList<WordSpan> words)
+    {
+        if (words.Count == 0) return string.Empty;
+        var sb = new StringBuilder(words.Count * 6);
+        for (int i = 0; i < words.Count; i++)
+        {
+            sb.Append(words[i].Text);
+            if (words[i].TrailingSpace && i < words.Count - 1)
+                sb.Append(' ');
+        }
+        return sb.ToString();
     }
 
     private static double ParseTimestampMs(string minStr, string secStr, string fracStr)

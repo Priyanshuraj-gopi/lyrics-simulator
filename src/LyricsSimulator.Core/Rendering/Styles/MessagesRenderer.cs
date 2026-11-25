@@ -10,27 +10,25 @@ public sealed class MessagesRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
-        if (frame.Lines.Count == 0)
-        {
-            FisheyeRenderer.DrawCenteredMessage(canvas, size, "Waiting for playback", theme, scratch);
+        if (FisheyeRenderer.ShouldDrawIntroOrEmpty(in frame, canvas, size, in theme, scratch))
             return;
-        }
 
         int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
-        float fontSize = 21f * theme.FontScale;
-        scratch.DisplayFont.Size = fontSize;
-
         var activeLine = frame.Lines[active];
+
         float padX = 18f;
         float padY = 12f;
-        float textW = Math.Min(size.Width - 64f, scratch.DisplayFont.MeasureText(activeLine.Text));
+        float maxTextW = Math.Max(80f, size.Width - 64f - padX * 2f);
+        float fontSize = FisheyeRenderer.FitFontSize(activeLine.Text, 21f * theme.FontScale, maxTextW, scratch.DisplayFont, scratch);
+        scratch.DisplayFont.Size = fontSize;
+
+        float textW = Math.Min(maxTextW, scratch.MeasureTextWithFallback(activeLine.Text, scratch.DisplayFont));
         float boxW = textW + padX * 2f;
         float boxH = fontSize + padY * 2f;
         bool alignRight = active % 2 == 1;
         float boxX = alignRight ? size.Width - boxW - 24f : 24f;
         float boxY = size.Height * 0.5f - boxH * 0.5f;
 
-        // Matte editorial speech block (no glassmorphism, 1px hairline border)
         var rect = new SKRect(boxX, boxY, boxX + boxW, boxY + boxH);
         scratch.FillPaint.Color = new SKColor(18, 20, 25, (byte)Math.Clamp(theme.BackdropOpacity * 255 + 140, 180, 245));
         canvas.DrawRoundRect(rect, 8f, 8f, scratch.FillPaint);
@@ -41,15 +39,19 @@ public sealed class MessagesRenderer : ILyricRenderer
 
         float textCenterX = boxX + boxW * 0.5f;
         float baselineY = boxY + padY + fontSize * 0.82f;
+        canvas.Save();
+        canvas.ClipRect(rect);
         if (activeLine.Words.Count > 0)
-            FisheyeRenderer.DrawWordSweepLine(canvas, textCenterX, baselineY, activeLine, frame.ActiveWordIndex, frame.ActiveWordProgress, theme, scratch);
+        {
+            FisheyeRenderer.DrawWordSweepLine(canvas, textCenterX, baselineY, maxTextW, activeLine, frame.ActiveWordIndex, frame.ActiveWordProgress, theme, scratch);
+        }
         else
         {
             scratch.FillPaint.Color = new SKColor(theme.TextPrimaryArgb);
-            canvas.DrawText(activeLine.Text, textCenterX, baselineY, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint);
+            scratch.DrawTextWithFallback(canvas, activeLine.Text, textCenterX, baselineY, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint);
         }
+        canvas.Restore();
 
-        // Minimalist 3-dot anticipation indicator for next line
         if (active + 1 < frame.Lines.Count)
         {
             float dotY = boxY + boxH + 16f;

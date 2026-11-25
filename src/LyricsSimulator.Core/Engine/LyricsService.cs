@@ -1,4 +1,6 @@
 using System.Net;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LyricsSimulator.Core.Models;
@@ -7,6 +9,7 @@ namespace LyricsSimulator.Core.Engine;
 
 public sealed partial class LyricsService : ILyricsService
 {
+    private const int MaxResponseBytes = 2 * 1024 * 1024;
     private static readonly TimeSpan NegativeCacheTtl = TimeSpan.FromHours(24);
     private static readonly TimeSpan NetEaseBreakerDuration = TimeSpan.FromMinutes(15);
 
@@ -24,7 +27,7 @@ public sealed partial class LyricsService : ILyricsService
 
         _http = httpClient ?? new HttpClient { Timeout = TimeSpan.FromSeconds(5) };
         if (!_http.DefaultRequestHeaders.UserAgent.Any())
-            _http.DefaultRequestHeaders.UserAgent.ParseAdd("LyricsSimulator/1.0 (local-desktop)");
+            _http.DefaultRequestHeaders.UserAgent.ParseAdd("LyricsSimulator/1.0 (https://github.com/Priyanshuraj-gopi/lyrics-simulator)");
     }
 
     [GeneratedRegex(@"\s*[\(\[](feat\.?|ft\.?|remaster(ed)?|deluxe|explicit|live|radio\s*edit|bonus\s*track|version)[^\)\]]*[\)\]]", RegexOptions.IgnoreCase)]
@@ -46,17 +49,46 @@ public sealed partial class LyricsService : ILyricsService
 
         Directory.CreateDirectory(CacheDirectory);
         string basePath = GetCacheBasePath(track);
+        string legacyPath = GetLegacyBasePath(track);
         string lrcPath = basePath + ".lrc";
+        string metaPath = basePath + ".meta.json";
         string missPath = basePath + ".miss";
 
         if (!bypassCache)
         {
-            if (File.Exists(lrcPath))
+            string? existingLrc = File.Exists(lrcPath) ? lrcPath : (File.Exists(legacyPath + ".lrc") ? legacyPath + ".lrc" : null);
+            if (existingLrc != null)
             {
-                string cached = await File.ReadAllTextAsync(lrcPath, ct);
+                string cached = await File.ReadAllTextAsync(existingLrc, ct);
                 var parsed = LrcParser.ParseLrc(cached, track.DurationMs);
                 if (parsed.Count > 0)
                     return new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.Cache, parsed);
+            }
+
+            if (File.Exists(metaPath))
+            {
+                try
+                {
+                    var meta = JsonSerializer.Deserialize(await File.ReadAllTextAsync(metaPath, ct), AppJsonContext.Default.TrackMeta);
+                    if (meta != null)
+                    {
+                        if (meta.IsInstrumental)
+                            return new LyricDocument(track.NormalizedKey, false, true, LyricsSourceKind.Cache, []);
+                        if (!string.IsNullOrWhiteSpace(meta.RawYrc))
+                        {
+                            var yrcLines = LrcParser.ParseYrc(meta.RawYrc);
+                            if (yrcLines.Count > 0)
+                                return new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.Cache, yrcLines);
+                        }
+                        if (!string.IsNullOrWhiteSpace(meta.RawPlain))
+                        {
+                            var plainLines = LrcParser.ParsePlain(meta.RawPlain, track.DurationMs);
+                            if (plainLines.Count > 0)
+                                return new LyricDocument(track.NormalizedKey, false, false, LyricsSourceKind.Cache, plainLines);
+                        }
+                    }
+                }
+                catch { /* Corrupt meta -> refetch cleanly */ }
             }
 
             if (File.Exists(missPath))
@@ -70,29 +102,53 @@ public sealed partial class LyricsService : ILyricsService
         // 1. Optional NetEase .yrc word-level source (circuit-broken)
         if (enableNetEase && DateTimeOffset.UtcNow >= _netEaseBlockedUntil)
         {
-            var yrcDoc = await TryFetchNetEaseAsync(track, ct);
-            if (yrcDoc != null) return yrcDoc;
+            var (yrcDoc, rawYrc) = await TryFetchNetEaseAsync(track, ct);
+            if (yrcDoc != null)
+            {
+                await WriteAtomicAsync(metaPath, JsonSerializer.Serialize(new TrackMeta
+                {
+                    Source = "netease",
+                    DurationSec = track.DurationMs / 1000.0,
+                    RawYrc = rawYrc
+                }, AppJsonContext.Default.TrackMeta), ct);
+                return yrcDoc;
+            }
         }
 
         // 2. Primary: LRCLIB (/api/get -> normalized /api/search)
-        var (doc, rawSynced) = await TryFetchLrcLibAsync(track, ct);
-        if (doc != null)
+        var outcome = await TryFetchLrcLibAsync(track, ct);
+        if (outcome.Doc != null)
         {
-            if (!string.IsNullOrWhiteSpace(rawSynced))
+            if (!string.IsNullOrWhiteSpace(outcome.RawLrc))
             {
-                await File.WriteAllTextAsync(lrcPath, rawSynced, ct);
-                var meta = new TrackMeta { Source = "lrclib", DurationSec = track.DurationMs / 1000.0 };
-                await File.WriteAllTextAsync(basePath + ".meta.json", JsonSerializer.Serialize(meta, AppJsonContext.Default.TrackMeta), ct);
+                await WriteAtomicAsync(lrcPath, outcome.RawLrc, ct);
+                await WriteAtomicAsync(metaPath, JsonSerializer.Serialize(new TrackMeta
+                {
+                    Source = "lrclib",
+                    DurationSec = track.DurationMs / 1000.0
+                }, AppJsonContext.Default.TrackMeta), ct);
             }
-            return doc;
+            else if (outcome.Doc.IsInstrumental || !string.IsNullOrWhiteSpace(outcome.RawPlain))
+            {
+                await WriteAtomicAsync(metaPath, JsonSerializer.Serialize(new TrackMeta
+                {
+                    Source = "lrclib",
+                    DurationSec = track.DurationMs / 1000.0,
+                    IsInstrumental = outcome.Doc.IsInstrumental,
+                    RawPlain = outcome.RawPlain
+                }, AppJsonContext.Default.TrackMeta), ct);
+            }
+            return outcome.Doc;
         }
 
-        // Negative cache to avoid repeating 404s on podcasts/instrumentals
-        await File.WriteAllTextAsync(missPath, DateTime.UtcNow.ToString("O"), ct);
+        // Only write 24h .miss cache on confirmed 404 (never on offline/timeout/5xx)
+        if (outcome.ConfirmedNotFound)
+            await WriteAtomicAsync(missPath, DateTime.UtcNow.ToString("O"), ct);
+
         return null;
     }
 
-    private async Task<(LyricDocument? Doc, string? RawLrc)> TryFetchLrcLibAsync(TrackInfo track, CancellationToken ct)
+    private async Task<(LyricDocument? Doc, string? RawLrc, string? RawPlain, bool ConfirmedNotFound)> TryFetchLrcLibAsync(TrackInfo track, CancellationToken ct)
     {
         try
         {
@@ -100,27 +156,34 @@ public sealed partial class LyricsService : ILyricsService
             string a = Uri.EscapeDataString(track.Artist);
             string al = Uri.EscapeDataString(track.Album);
             int durSec = (int)Math.Round(track.DurationMs / 1000.0);
+            bool saw404 = false;
 
             if (durSec > 0)
             {
                 string getUrl = $"https://lrclib.net/api/get?track_name={t}&artist_name={a}&album_name={al}&duration={durSec}";
-                using var resp = await _http.GetAsync(getUrl, ct);
-                if (resp.IsSuccessStatusCode)
+                using var resp = await _http.GetAsync(getUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+                if (resp.StatusCode == HttpStatusCode.NotFound) saw404 = true;
+                else if (resp.IsSuccessStatusCode)
                 {
-                    using var json = JsonDocument.Parse(await resp.Content.ReadAsStreamAsync(ct));
-                    var hit = ParseLrcLibItem(json.RootElement, track);
-                    if (hit.Doc != null) return hit;
+                    using var json = await ReadBoundedJsonAsync(resp, ct);
+                    if (json != null)
+                    {
+                        var hit = ParseLrcLibItem(json.RootElement, track);
+                        if (hit.Doc != null) return (hit.Doc, hit.RawLrc, hit.RawPlain, false);
+                    }
                 }
             }
 
             string nt = Uri.EscapeDataString(NormalizeTitle(track.Title));
             string na = Uri.EscapeDataString(NormalizeTitle(track.Artist));
             string searchUrl = $"https://lrclib.net/api/search?track_name={nt}&artist_name={na}";
-            using var sResp = await _http.GetAsync(searchUrl, ct);
-            if (!sResp.IsSuccessStatusCode) return (null, null);
+            using var sResp = await _http.GetAsync(searchUrl, HttpCompletionOption.ResponseHeadersRead, ct);
+            if (!sResp.IsSuccessStatusCode)
+                return (null, null, null, saw404 && sResp.StatusCode == HttpStatusCode.NotFound);
 
-            using var sJson = JsonDocument.Parse(await sResp.Content.ReadAsStreamAsync(ct));
-            if (sJson.RootElement.ValueKind != JsonValueKind.Array) return (null, null);
+            using var sJson = await ReadBoundedJsonAsync(sResp, ct);
+            if (sJson == null || sJson.RootElement.ValueKind != JsonValueKind.Array)
+                return (null, null, null, false);
 
             JsonElement? best = null;
             double bestScore = double.MaxValue;
@@ -140,19 +203,25 @@ public sealed partial class LyricsService : ILyricsService
                 }
             }
 
-            return best.HasValue ? ParseLrcLibItem(best.Value, track) : (null, null);
+            if (best.HasValue)
+            {
+                var parsed = ParseLrcLibItem(best.Value, track);
+                return (parsed.Doc, parsed.RawLrc, parsed.RawPlain, false);
+            }
+
+            return (null, null, null, true); // Search succeeded with 0 matching candidates
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch
         {
-            return (null, null);
+            return (null, null, null, false); // Transient network / timeout / 5xx -> never poison .miss
         }
     }
 
-    private static (LyricDocument? Doc, string? RawLrc) ParseLrcLibItem(JsonElement el, TrackInfo track)
+    private static (LyricDocument? Doc, string? RawLrc, string? RawPlain) ParseLrcLibItem(JsonElement el, TrackInfo track)
     {
         if (el.TryGetProperty("instrumental", out var inst) && inst.ValueKind == JsonValueKind.True)
-            return (new LyricDocument(track.NormalizedKey, false, true, LyricsSourceKind.LrcLib, []), null);
+            return (new LyricDocument(track.NormalizedKey, false, true, LyricsSourceKind.LrcLib, []), null, null);
 
         if (el.TryGetProperty("syncedLyrics", out var synced) && synced.ValueKind == JsonValueKind.String)
         {
@@ -161,7 +230,7 @@ public sealed partial class LyricsService : ILyricsService
             {
                 var lines = LrcParser.ParseLrc(raw, track.DurationMs);
                 if (lines.Count > 0)
-                    return (new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.LrcLib, lines), raw);
+                    return (new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.LrcLib, lines), raw, null);
             }
         }
 
@@ -172,74 +241,134 @@ public sealed partial class LyricsService : ILyricsService
             {
                 var lines = LrcParser.ParsePlain(rawPlain, track.DurationMs);
                 if (lines.Count > 0)
-                    return (new LyricDocument(track.NormalizedKey, false, false, LyricsSourceKind.Plain, lines), null);
+                    return (new LyricDocument(track.NormalizedKey, false, false, LyricsSourceKind.Plain, lines), null, rawPlain);
             }
         }
 
-        return (null, null);
+        return (null, null, null);
     }
 
-    private async Task<LyricDocument?> TryFetchNetEaseAsync(TrackInfo track, CancellationToken ct)
+    private async Task<(LyricDocument? Doc, string? RawYrc)> TryFetchNetEaseAsync(TrackInfo track, CancellationToken ct)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         cts.CancelAfter(TimeSpan.FromMilliseconds(3500));
 
         try
         {
-            string q = Uri.EscapeDataString($"{NormalizeTitle(track.Artist)} {NormalizeTitle(track.Title)}");
-            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://music.163.com/api/search/get/web?s={q}&type=1&limit=3");
+            string normTitle = NormalizeTitle(track.Title);
+            string normArtist = NormalizeTitle(track.Artist);
+            string q = Uri.EscapeDataString($"{normArtist} {normTitle}");
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"https://music.163.com/api/search/get/web?s={q}&type=1&limit=5");
             req.Headers.Referrer = new Uri("https://music.163.com/");
 
-            using var resp = await _http.SendAsync(req, cts.Token);
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             if (resp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests || !resp.IsSuccessStatusCode)
             {
                 _netEaseBlockedUntil = DateTimeOffset.UtcNow + NetEaseBreakerDuration;
-                return null;
+                return (null, null);
             }
 
-            using var searchJson = JsonDocument.Parse(await resp.Content.ReadAsStreamAsync(cts.Token));
-            if (!searchJson.RootElement.TryGetProperty("result", out var res) ||
+            using var searchJson = await ReadBoundedJsonAsync(resp, cts.Token);
+            if (searchJson == null ||
+                !searchJson.RootElement.TryGetProperty("result", out var res) ||
                 !res.TryGetProperty("songs", out var songs) ||
+                songs.ValueKind != JsonValueKind.Array ||
                 songs.GetArrayLength() == 0)
-                return null;
+                return (null, null);
 
-            long songId = songs[0].GetProperty("id").GetInt64();
-            using var lyrReq = new HttpRequestMessage(HttpMethod.Get, $"https://music.163.com/api/song/lyric?id={songId}&lv=1&tv=1&yv=1");
+            long matchedId = -1;
+            double bestDelta = double.MaxValue;
+            foreach (var song in songs.EnumerateArray())
+            {
+                long id = song.TryGetProperty("id", out var idEl) ? idEl.GetInt64() : -1;
+                if (id <= 0) continue;
+
+                double songDurMs = song.TryGetProperty("duration", out var durEl) && durEl.TryGetDouble(out double dv) ? dv : 0;
+                double delta = track.DurationMs > 0 && songDurMs > 0 ? Math.Abs(songDurMs - track.DurationMs) : 0;
+                if (track.DurationMs > 0 && delta > 5000.0) continue;
+
+                if (delta < bestDelta)
+                {
+                    bestDelta = delta;
+                    matchedId = id;
+                }
+            }
+
+            if (matchedId <= 0) return (null, null);
+
+            using var lyrReq = new HttpRequestMessage(HttpMethod.Get, $"https://music.163.com/api/song/lyric?id={matchedId}&lv=1&tv=1&yv=1");
             lyrReq.Headers.Referrer = new Uri("https://music.163.com/");
 
-            using var lyrResp = await _http.SendAsync(lyrReq, cts.Token);
+            using var lyrResp = await _http.SendAsync(lyrReq, HttpCompletionOption.ResponseHeadersRead, cts.Token);
             if (!lyrResp.IsSuccessStatusCode)
             {
                 _netEaseBlockedUntil = DateTimeOffset.UtcNow + NetEaseBreakerDuration;
-                return null;
+                return (null, null);
             }
 
-            using var lyrJson = JsonDocument.Parse(await lyrResp.Content.ReadAsStreamAsync(cts.Token));
-            if (lyrJson.RootElement.TryGetProperty("yrc", out var yrcObj) &&
+            using var lyrJson = await ReadBoundedJsonAsync(lyrResp, cts.Token);
+            if (lyrJson != null &&
+                lyrJson.RootElement.TryGetProperty("yrc", out var yrcObj) &&
                 yrcObj.TryGetProperty("lyric", out var yrcStr) &&
                 yrcStr.ValueKind == JsonValueKind.String)
             {
-                var lines = LrcParser.ParseYrc(yrcStr.GetString() ?? "");
+                string rawYrc = yrcStr.GetString() ?? "";
+                var lines = LrcParser.ParseYrc(rawYrc);
                 if (lines.Count > 0)
-                    return new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.NetEaseYrc, lines);
+                    return (new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.NetEaseYrc, lines), rawYrc);
             }
 
-            return null;
+            return (null, null);
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
             _netEaseBlockedUntil = DateTimeOffset.UtcNow + NetEaseBreakerDuration;
-            return null;
+            return (null, null);
         }
         catch (OperationCanceledException) { throw; }
         catch
         {
             _netEaseBlockedUntil = DateTimeOffset.UtcNow + NetEaseBreakerDuration;
-            return null;
+            return (null, null);
         }
     }
 
+    private static async Task<JsonDocument?> ReadBoundedJsonAsync(HttpResponseMessage resp, CancellationToken ct)
+    {
+        if (resp.Content.Headers.ContentLength > MaxResponseBytes) return null;
+        await using var stream = await resp.Content.ReadAsStreamAsync(ct);
+        using var ms = new MemoryStream();
+        byte[] buf = new byte[8192];
+        int total = 0;
+        int read;
+        while ((read = await stream.ReadAsync(buf, ct)) > 0)
+        {
+            total += read;
+            if (total > MaxResponseBytes) return null;
+            ms.Write(buf, 0, read);
+        }
+        ms.Position = 0;
+        return JsonDocument.Parse(ms);
+    }
+
+    private static async Task WriteAtomicAsync(string path, string content, CancellationToken ct)
+    {
+        string tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+        await File.WriteAllTextAsync(tmp, content, ct);
+        File.Move(tmp, path, overwrite: true);
+    }
+
     private string GetCacheBasePath(TrackInfo track)
+    {
+        int durBucket = (int)Math.Round(track.DurationMs / 5000.0);
+        string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{track.NormalizedKey}|{durBucket}")))[..8].ToLowerInvariant();
+        string safePrefix = $"{SanitizeFileName(track.Artist)} - {SanitizeFileName(track.Title)}";
+        if (safePrefix.Length > 70) safePrefix = safePrefix[..70];
+        if (string.IsNullOrWhiteSpace(safePrefix.Trim('-', ' ', '_'))) safePrefix = "track";
+        return Path.Combine(CacheDirectory, $"{safePrefix} [{hash}]");
+    }
+
+    private string GetLegacyBasePath(TrackInfo track)
     {
         string name = $"{SanitizeFileName(track.Artist)} - {SanitizeFileName(track.Title)}";
         if (name.Length > 100) name = name[..100];

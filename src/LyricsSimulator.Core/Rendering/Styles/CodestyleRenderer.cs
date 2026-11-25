@@ -10,7 +10,6 @@ public sealed class CodestyleRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
-        // Matte editor surface with 1px hairline
         var rect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
         scratch.FillPaint.Color = new SKColor(16, 17, 20, (byte)Math.Clamp(theme.BackdropOpacity * 255 + 115, 140, 245));
         canvas.DrawRoundRect(rect, 8, 8, scratch.FillPaint);
@@ -19,23 +18,23 @@ public sealed class CodestyleRenderer : ILyricRenderer
         scratch.StrokePaint.StrokeWidth = 1f;
         canvas.DrawRoundRect(rect, 8, 8, scratch.StrokePaint);
 
-        if (frame.Lines.Count == 0)
-        {
-            FisheyeRenderer.DrawCenteredMessage(canvas, size, "// waiting for playback", theme, scratch);
+        if (FisheyeRenderer.ShouldDrawIntroOrEmpty(in frame, canvas, size, in theme, scratch))
             return;
-        }
 
         int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
-        float fontSize = 18f * theme.FontScale;
-        scratch.MonoFont.Size = fontSize;
-        float lineHeight = fontSize * 1.75f;
+        float baseFontSize = 18f * theme.FontScale;
+        float lineHeight = baseFontSize * 1.75f;
         float centerY = size.Height * 0.54f;
-        float gutterX = 28f;
-        float codeX = 68f;
+        float gutterX = 24f;
+        float codeX = 62f;
+        float maxW = Math.Max(80f, size.Width - codeX - 24f);
 
         var accent = new SKColor(theme.AccentArgb);
         var primary = new SKColor(theme.TextPrimaryArgb);
         var muted = new SKColor(theme.TextMutedArgb);
+
+        canvas.Save();
+        canvas.ClipRect(rect);
 
         for (int offset = -1; offset <= 1; offset++)
         {
@@ -43,23 +42,29 @@ public sealed class CodestyleRenderer : ILyricRenderer
             if (idx < 0 || idx >= frame.Lines.Count) continue;
 
             float y = centerY + offset * lineHeight;
+            scratch.MonoFont.Size = baseFontSize;
             scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, offset == 0 ? 0.85f : 0.40f);
             canvas.DrawText($"{idx + 1:00}", gutterX, y, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);
 
             var line = frame.Lines[idx];
             if (offset != 0 || line.Words.Count == 0)
             {
+                string commentText = $"// {line.Text}";
+                scratch.MonoFont.Size = FisheyeRenderer.FitFontSize(commentText, baseFontSize, maxW, scratch.MonoFont, scratch);
                 scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, 0.45f);
-                canvas.DrawText($"// {line.Text}", codeX, y, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);
+                scratch.DrawTextWithFallback(canvas, commentText, codeX, y, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);
                 continue;
             }
 
+            float activeFontSize = FisheyeRenderer.FitFontSize(line.Text, baseFontSize, maxW - 14f, scratch.MonoFont, scratch);
+            scratch.MonoFont.Size = activeFontSize;
             float x = codeX;
-            float spaceW = scratch.MonoFont.MeasureText(" ");
+            float spaceW = scratch.MeasureTextWithFallback(" ", scratch.MonoFont);
+
             for (int w = 0; w < line.Words.Count; w++)
             {
-                string word = line.Words[w].Text;
-                float wordW = scratch.MonoFont.MeasureText(word);
+                var word = line.Words[w];
+                float wordW = scratch.MeasureTextWithFallback(word.Text, scratch.MonoFont);
 
                 if (w < frame.ActiveWordIndex)
                     scratch.FillPaint.Color = primary;
@@ -68,17 +73,18 @@ public sealed class CodestyleRenderer : ILyricRenderer
                 else
                     scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, 0.55f);
 
-                canvas.DrawText(word, x, y, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);
-                x += wordW + spaceW;
+                scratch.DrawTextWithFallback(canvas, word.Text, x, y, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);
+                x += wordW + (word.TrailingSpace ? spaceW : 0f);
             }
 
-            // Blinking solid accent block cursor after active word
             bool cursorOn = ((int)(frame.PositionMs / 380.0) % 2) == 0 || !frame.IsPlaying;
             if (cursorOn)
             {
                 scratch.FillPaint.Color = accent;
-                canvas.DrawRect(x + 2f, y - fontSize * 0.82f, 8f, fontSize * 0.96f, scratch.FillPaint);
+                canvas.DrawRect(x + 2f, y - activeFontSize * 0.82f, 8f, activeFontSize * 0.96f, scratch.FillPaint);
             }
         }
+
+        canvas.Restore();
     }
 }

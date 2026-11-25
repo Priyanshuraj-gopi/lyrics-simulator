@@ -14,7 +14,7 @@ public sealed class MediaSessionService : IMediaSessionSource
     private string _lastTrackKey = string.Empty;
 
     public event Action<TrackInfo>? TrackChanged;
-    public event Action<bool, double, double, DateTimeOffset>? PlaybackUpdated;
+    public event Action<bool, double, double, DateTimeOffset, double>? PlaybackUpdated;
 
     public void SetPreferredPlayer(string preferred) => _preferredPlayer = preferred;
 
@@ -62,7 +62,7 @@ public sealed class MediaSessionService : IMediaSessionSource
         {
             _lastTrackKey = string.Empty;
             TrackChanged?.Invoke(new TrackInfo("", "", "", "", 0, null));
-            PlaybackUpdated?.Invoke(false, 0, 0, DateTimeOffset.UtcNow);
+            PlaybackUpdated?.Invoke(false, 0, 0, DateTimeOffset.UtcNow, 1.0);
         }
     }
 
@@ -119,11 +119,12 @@ public sealed class MediaSessionService : IMediaSessionSource
             var info = session.GetPlaybackInfo();
             var tl = session.GetTimelineProperties();
             bool isPlaying = info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+            double rate = info?.PlaybackRate ?? 1.0;
             double posMs = tl?.Position.TotalMilliseconds ?? 0;
             double durMs = tl?.EndTime.TotalMilliseconds ?? 0;
             var updated = tl?.LastUpdatedTime ?? DateTimeOffset.UtcNow;
             if (updated <= DateTimeOffset.UnixEpoch) updated = DateTimeOffset.UtcNow;
-            PlaybackUpdated?.Invoke(isPlaying, posMs, durMs, updated);
+            PlaybackUpdated?.Invoke(isPlaying, posMs, durMs, updated, rate);
         }
         catch (COMException) { }
     }

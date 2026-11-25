@@ -2,7 +2,7 @@ using System.Text.Json.Serialization;
 
 namespace LyricsSimulator.Core.Models;
 
-public readonly record struct WordSpan(string Text, double StartMs, double EndMs);
+public readonly record struct WordSpan(string Text, double StartMs, double EndMs, bool TrailingSpace = true);
 
 public sealed record LyricLine(double StartMs, double EndMs, string Text, IReadOnlyList<WordSpan> Words);
 
@@ -43,7 +43,8 @@ public readonly record struct LyricFrame(
     int ActiveLineIndex,
     int ActiveWordIndex,
     float ActiveWordProgress,
-    IReadOnlyList<LyricLine> Lines);
+    IReadOnlyList<LyricLine> Lines,
+    bool IsInstrumental = false);
 
 public readonly record struct StyleTheme(
     uint AccentArgb,
@@ -54,10 +55,10 @@ public readonly record struct StyleTheme(
     float BackdropOpacity)
 {
     public static StyleTheme StudioDefault => new(
-        AccentArgb: 0xFFE5A93C,      // Warm amber studio accent
-        SecondaryArgb: 0xFF9CA3AF,   // Matte neutral slate
-        TextPrimaryArgb: 0xFFF3F4F6, // Crisp off-white
-        TextMutedArgb: 0xFF7A8190,   // Muted secondary lines
+        AccentArgb: 0xFFE5A93C,
+        SecondaryArgb: 0xFF9CA3AF,
+        TextPrimaryArgb: 0xFFF3F4F6,
+        TextMutedArgb: 0xFF7A8190,
         FontScale: 1.0f,
         BackdropOpacity: 0.28f);
 }
@@ -67,6 +68,9 @@ public sealed class TrackMeta
     public int OffsetMs { get; set; }
     public string Source { get; set; } = string.Empty;
     public double DurationSec { get; set; }
+    public bool IsInstrumental { get; set; }
+    public string? RawYrc { get; set; }
+    public string? RawPlain { get; set; }
 }
 
 public sealed class AppSettings
@@ -93,7 +97,7 @@ public sealed class AppSettings
 public interface IMediaSessionSource : IDisposable
 {
     event Action<TrackInfo>? TrackChanged;
-    event Action<bool, double, double, DateTimeOffset>? PlaybackUpdated;
+    event Action<bool, double, double, DateTimeOffset, double>? PlaybackUpdated;
     Task StartAsync(CancellationToken ct = default);
 }
 

@@ -15,28 +15,50 @@ namespace LyricsSimulator.App.UI;
 /// </summary>
 public sealed class LyricCanvasControl : Control
 {
-    private readonly RenderScratch _scratch = new();
+    private readonly Lock _sync = new();
+    private RenderScratch? _scratch;
     private ILyricRenderer _renderer = RendererRegistry.All[0];
     private LyricFrame _frame = SampleLyrics.EvaluateAt(4200, isPlaying: false);
     private StyleTheme _theme = StyleTheme.StudioDefault;
 
     public void UpdateState(ILyricRenderer renderer, in LyricFrame frame, in StyleTheme theme)
     {
-        _renderer = renderer;
-        _frame = frame;
-        _theme = theme;
+        lock (_sync)
+        {
+            _renderer = renderer;
+            _frame = frame;
+            _theme = theme;
+        }
         InvalidateVisual();
     }
 
     public override void Render(DrawingContext context)
     {
-        context.Custom(new LyricDrawOp(new Rect(Bounds.Size), _renderer, _frame, _theme, _scratch));
+        ILyricRenderer renderer;
+        LyricFrame frame;
+        StyleTheme theme;
+        lock (_sync)
+        {
+            renderer = _renderer;
+            frame = _frame;
+            theme = _theme;
+        }
+        context.Custom(new LyricDrawOp(new Rect(Bounds.Size), renderer, frame, theme, this));
     }
 
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
-        _scratch.Dispose();
+        lock (_sync)
+        {
+            _scratch?.Dispose();
+            _scratch = null;
+        }
+    }
+
+    private RenderScratch GetOrCreateScratch()
+    {
+        return _scratch ??= new RenderScratch();
     }
 
     private sealed class LyricDrawOp(
@@ -44,7 +66,7 @@ public sealed class LyricCanvasControl : Control
         ILyricRenderer renderer,
         LyricFrame frame,
         StyleTheme theme,
-        RenderScratch scratch) : ICustomDrawOperation
+        LyricCanvasControl owner) : ICustomDrawOperation
     {
         public Rect Bounds => bounds;
         public bool HitTest(Point p) => false;
@@ -58,12 +80,16 @@ public sealed class LyricCanvasControl : Control
 
             using var lease = leaseFeature.Lease();
             var canvas = lease.SkCanvas;
-            canvas.Save();
-            // Avalonia's Skia lease is already in logical DIPs on Windows, keep explicit scale guard if needed:
             var size = new SKSize((float)bounds.Width, (float)bounds.Height);
-            if (size.Width > 1 && size.Height > 1)
+            if (size.Width <= 1 || size.Height <= 1) return;
+
+            lock (owner._sync)
+            {
+                var scratch = owner.GetOrCreateScratch();
+                canvas.Save();
                 renderer.Render(in frame, canvas, size, in theme, scratch);
-            canvas.Restore();
+                canvas.Restore();
+            }
         }
     }
 }

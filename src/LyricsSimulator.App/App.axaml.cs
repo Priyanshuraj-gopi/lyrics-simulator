@@ -153,6 +153,7 @@ public partial class App : Application
 
             if (trackSwitched)
             {
+                _clock.Reset();
                 _activeLines = track.IsEmpty ? SampleLyrics.PreviewLines : [];
                 if (!track.IsEmpty)
                     _ = FetchLyricsForCurrentTrackAsync(bypassCache: false);
@@ -190,11 +191,11 @@ public partial class App : Application
         catch (OperationCanceledException) { }
     }
 
-    private void OnPlaybackUpdated(bool isPlaying, double posMs, double durMs, DateTimeOffset updated)
+    private void OnPlaybackUpdated(bool isPlaying, double posMs, double durMs, DateTimeOffset updated, double playbackRate)
     {
         Dispatcher.UIThread.Post(() =>
         {
-            _clock.UpdateFromMedia(isPlaying, posMs, durMs, updated);
+            _clock.UpdateFromMedia(isPlaying, posMs, durMs, updated, playbackRate);
 
             if (isPlaying && _settings.OverlayVisible)
                 _renderTimer?.Start();
