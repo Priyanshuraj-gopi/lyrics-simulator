@@ -16,8 +16,11 @@ internal static class StartupRegistry
             if (enabled)
             {
                 string? exe = Environment.ProcessPath;
-                if (!string.IsNullOrWhiteSpace(exe))
+                if (!string.IsNullOrWhiteSpace(exe) &&
+                    !Path.GetFileName(exe).Equals("dotnet.exe", StringComparison.OrdinalIgnoreCase))
+                {
                     key.SetValue(AppValueName, $"\"{exe}\"");
+                }
             }
             else
             {

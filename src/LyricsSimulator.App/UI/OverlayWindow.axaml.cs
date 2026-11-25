@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Threading;
 using LyricsSimulator.App.Platform;
 using LyricsSimulator.Core.Models;
 using LyricsSimulator.Core.Rendering;
@@ -10,10 +11,12 @@ namespace LyricsSimulator.App.UI;
 
 public partial class OverlayWindow : Window
 {
+    private readonly DispatcherTimer _saveDebounce;
     private nint _hwnd;
     private bool _locked = true;
     private AppSettings _settings = new();
 
+    public nint Hwnd => _hwnd;
     public event Action<int>? OffsetNudged;
     public event Action? LockToggled;
     public event Action? HideRequested;
@@ -21,9 +24,16 @@ public partial class OverlayWindow : Window
     public OverlayWindow()
     {
         InitializeComponent();
+        _saveDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
+        _saveDebounce.Tick += (_, _) =>
+        {
+            _saveDebounce.Stop();
+            SettingsStore.Save(_settings);
+        };
+
         PointerPressed += OnWindowPointerPressed;
-        PositionChanged += (_, _) => PersistBounds();
-        SizeChanged += (_, _) => PersistBounds();
+        PositionChanged += (_, _) => SchedulePersistBounds();
+        SizeChanged += (_, _) => SchedulePersistBounds();
     }
 
     public void BindSettings(AppSettings settings)
@@ -55,15 +65,19 @@ public partial class OverlayWindow : Window
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
-        _hwnd = TryGetPlatformHandle()?.Handle ?? 0;
+        if (_hwnd == 0)
+        {
+            _hwnd = TryGetPlatformHandle()?.Handle ?? 0;
+            Win32Interop.RegisterOverlayHotkeys(_hwnd);
+            Win32Properties.AddWndProcHookCallback(this, WndProcHook);
+        }
         Win32Interop.ApplyOverlayStyle(_hwnd, _locked);
-        Win32Interop.RegisterOverlayHotkeys(_hwnd);
-        Win32Properties.AddWndProcHookCallback(this, WndProcHook);
         ClampToVisibleScreen();
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        _saveDebounce.Stop();
         Win32Interop.UnregisterOverlayHotkeys(_hwnd);
         Win32Properties.RemoveWndProcHookCallback(this, WndProcHook);
         base.OnClosed(e);
@@ -85,8 +99,22 @@ public partial class OverlayWindow : Window
         }
 
         var target = new PixelPoint((int)_settings.OverlayX, (int)_settings.OverlayY);
-        bool onAny = screens.All.Any(s => s.WorkingArea.Contains(target));
-        Position = onAny ? target : new PixelPoint(area.X + 40, area.Y + 40);
+        var hostScreen = screens.All.FirstOrDefault(s => s.WorkingArea.Contains(target));
+        if (hostScreen == null)
+        {
+            Width = Math.Min(Width, area.Width / primary.Scaling - 40);
+            Height = Math.Min(Height, area.Height / primary.Scaling - 40);
+            Position = new PixelPoint(area.X + 40, area.Y + 40);
+            SchedulePersistBounds();
+            return;
+        }
+
+        var wa = hostScreen.WorkingArea;
+        int maxX = wa.Right - (int)(Width * hostScreen.Scaling);
+        int maxY = wa.Bottom - (int)(Height * hostScreen.Scaling);
+        int clampedX = Math.Clamp(target.X, wa.X, Math.Max(wa.X, maxX));
+        int clampedY = Math.Clamp(target.Y, wa.Y, Math.Max(wa.Y, maxY));
+        Position = new PixelPoint(clampedX, clampedY);
     }
 
     private nint WndProcHook(nint hWnd, uint msg, nint wParam, nint lParam, ref bool handled)
@@ -106,14 +134,24 @@ public partial class OverlayWindow : Window
             BeginMoveDrag(e);
     }
 
-    private void PersistBounds()
+    private void OnResizePointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!IsVisible) return;
+        if (!_locked && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            e.Handled = true;
+            BeginResizeDrag(WindowEdge.SouthEast, e);
+        }
+    }
+
+    private void SchedulePersistBounds()
+    {
+        if (!IsVisible || _hwnd == 0) return;
         _settings.OverlayX = Position.X;
         _settings.OverlayY = Position.Y;
         _settings.OverlayWidth = Width;
         _settings.OverlayHeight = Height;
-        SettingsStore.Save(_settings);
+        _saveDebounce.Stop();
+        _saveDebounce.Start();
     }
 
     private void OnNudgeEarlier(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(-50);

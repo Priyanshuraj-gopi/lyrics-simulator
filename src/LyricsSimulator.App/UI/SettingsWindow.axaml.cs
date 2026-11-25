@@ -16,9 +16,16 @@ public partial class SettingsWindow : Window
     private double _previewMs = 4200;
     private bool _previewPlaying = true;
     private bool _loading = true;
+    private bool _updatingScrub;
+
+    private IReadOnlyList<LyricLine> _previewLines = SampleLyrics.PreviewLines;
+    private uint _previewAccentArgb = StyleTheme.StudioDefault.AccentArgb;
+    private bool _previewInstrumental;
 
     public event Action? SettingsChanged;
     public event Action? DragModeRequested;
+    public event Action? ReloadLyricsRequested;
+    public event Action? PaletteToggleRequested;
 
     public SettingsWindow() : this(new AppSettings()) { }
 
@@ -36,6 +43,14 @@ public partial class SettingsWindow : Window
         StartupCheck.IsChecked = settings.StartWithWindows;
         FontScaleSlider.Value = settings.FontSizePx / 28f;
         OpacitySlider.Value = settings.BackdropOpacity;
+        PlayerCombo.SelectedIndex = settings.PreferredPlayer switch
+        {
+            "Spotify" => 1,
+            "Apple Music" => 2,
+            _ => 0
+        };
+        FpsCombo.SelectedIndex = settings.MaxFps <= 30 ? 1 : 0;
+
         UpdateReadouts();
         _loading = false;
 
@@ -43,31 +58,61 @@ public partial class SettingsWindow : Window
         _previewTimer.Tick += (_, _) =>
         {
             if (!_previewPlaying) return;
-            _previewMs = (_previewMs + 33) % 10200;
+            double maxMs = _previewLines.Count > 0 ? Math.Max(2000, _previewLines[^1].EndMs) : 10200;
+            _previewMs = (_previewMs + 33) % maxMs;
+            _updatingScrub = true;
+            ScrubSlider.Maximum = maxMs;
             ScrubSlider.Value = _previewMs;
+            _updatingScrub = false;
             RenderPreview();
         };
         Opened += (_, _) => { RenderPreview(); _previewTimer.Start(); };
         Closed += (_, _) => _previewTimer.Stop();
     }
 
-    public void UpdateActiveSource(string label)
+    public void UpdateActiveSource(string label, IReadOnlyList<LyricLine>? liveLines = null, uint? accentArgb = null, bool isInstrumental = false)
     {
         if (ActiveSourceLabel != null)
             ActiveSourceLabel.Text = label;
+
+        _previewLines = liveLines is { Count: > 0 } ? liveLines : SampleLyrics.PreviewLines;
+        _previewAccentArgb = accentArgb ?? StyleTheme.StudioDefault.AccentArgb;
+        _previewInstrumental = isInstrumental;
+
+        double maxMs = _previewLines.Count > 0 ? Math.Max(2000, _previewLines[^1].EndMs) : 10200;
+        _updatingScrub = true;
+        ScrubSlider.Maximum = maxMs;
+        if (_previewMs > maxMs) _previewMs = 0;
+        ScrubSlider.Value = _previewMs;
+        _updatingScrub = false;
+        RenderPreview();
+    }
+
+    public void SyncSelectedStyle(string styleId)
+    {
+        _loading = true;
+        StyleList.SelectedItem = RendererRegistry.GetById(styleId);
+        _loading = false;
+        RenderPreview();
     }
 
     private void RenderPreview()
     {
         var renderer = RendererRegistry.GetById(_settings.ActiveStyleId);
-        var frame = SampleLyrics.EvaluateAt(_previewMs, _previewPlaying);
+        var frame = SampleLyrics.EvaluateAt(_previewMs, _previewPlaying, _previewLines) with
+        {
+            IsInstrumental = _previewInstrumental
+        };
+        uint accent = _settings.UseAlbumPalette ? _previewAccentArgb : StyleTheme.StudioDefault.AccentArgb;
         var theme = StyleTheme.StudioDefault with
         {
+            AccentArgb = accent,
             FontScale = (float)FontScaleSlider.Value,
             BackdropOpacity = (float)OpacitySlider.Value
         };
         PreviewCanvas.UpdateState(renderer, in frame, in theme);
-        ScrubTimeText.Text = $"{TimeSpan.FromMilliseconds(_previewMs):mm\\:ss\\.f} / 00:10.2";
+        double maxMs = Math.Max(1, ScrubSlider.Maximum);
+        ScrubTimeText.Text = $"{TimeSpan.FromMilliseconds(_previewMs):mm\\:ss\\.f} / {TimeSpan.FromMilliseconds(maxMs):mm\\:ss\\.f}";
     }
 
     private void UpdateReadouts()
@@ -105,9 +150,34 @@ public partial class SettingsWindow : Window
     private void OnOptionChanged(object? sender, RoutedEventArgs e)
     {
         if (_loading) return;
+        bool paletteWas = _settings.UseAlbumPalette;
         _settings.UseAlbumPalette = AlbumPaletteCheck.IsChecked ?? true;
         _settings.HideInFullscreen = FullscreenHideCheck.IsChecked ?? true;
         _settings.EnableNetEaseFallback = NetEaseCheck.IsChecked ?? false;
+        SettingsStore.Save(_settings);
+        if (!paletteWas && _settings.UseAlbumPalette)
+            PaletteToggleRequested?.Invoke();
+        SettingsChanged?.Invoke();
+        RenderPreview();
+    }
+
+    private void OnPlayerSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        _settings.PreferredPlayer = PlayerCombo.SelectedIndex switch
+        {
+            1 => "Spotify",
+            2 => "Apple Music",
+            _ => "Auto"
+        };
+        SettingsStore.Save(_settings);
+        SettingsChanged?.Invoke();
+    }
+
+    private void OnFpsSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        _settings.MaxFps = FpsCombo.SelectedIndex == 1 ? 30 : 60;
         SettingsStore.Save(_settings);
         SettingsChanged?.Invoke();
     }
@@ -122,6 +192,7 @@ public partial class SettingsWindow : Window
 
     private void OnScrubChanged(object? sender, RangeBaseValueChangedEventArgs e)
     {
+        if (_updatingScrub) return;
         _previewMs = ScrubSlider.Value;
         RenderPreview();
     }
@@ -143,6 +214,8 @@ public partial class SettingsWindow : Window
         SettingsStore.Save(_settings);
         SettingsChanged?.Invoke();
     }
+
+    private void OnReloadLyrics(object? sender, RoutedEventArgs e) => ReloadLyricsRequested?.Invoke();
 
     private void OnOpenCacheFolder(object? sender, RoutedEventArgs e)
     {

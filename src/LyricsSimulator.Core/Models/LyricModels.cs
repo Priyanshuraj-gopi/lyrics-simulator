@@ -78,7 +78,6 @@ public sealed class AppSettings
     public string ActiveStyleId { get; set; } = "fisheye";
     public float FontSizePx { get; set; } = 28f;
     public float BackdropOpacity { get; set; } = 0.28f;
-    public int MaxLines { get; set; } = 3;
     public int MaxFps { get; set; } = 60;
     public int GlobalOffsetMs { get; set; }
     public bool UseAlbumPalette { get; set; } = true;

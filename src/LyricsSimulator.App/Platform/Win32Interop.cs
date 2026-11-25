@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace LyricsSimulator.App.Platform;
 
@@ -13,7 +14,6 @@ internal static partial class Win32Interop
     private static readonly nint HwndTopMost = -1;
     private const uint SwpNoSize = 0x0001;
     private const uint SwpNoMove = 0x0002;
-    private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
     private const uint SwpFrameChanged = 0x0020;
 
@@ -24,6 +24,23 @@ internal static partial class Win32Interop
     private const uint ModControl = 0x0002;
     private const uint VkL = 0x4C;
     private const uint VkH = 0x48;
+
+    private const uint MonitorDefaultToNearest = 0x00000002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Rect
+    {
+        public int Left, Top, Right, Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MonitorInfo
+    {
+        public uint cbSize;
+        public Rect rcMonitor;
+        public Rect rcWork;
+        public uint dwFlags;
+    }
 
     [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW", SetLastError = true)]
     private static partial nint GetWindowLongPtr(nint hWnd, int nIndex);
@@ -46,6 +63,23 @@ internal static partial class Win32Interop
     [LibraryImport("shell32.dll")]
     private static partial int SHQueryUserNotificationState(out int pquns);
 
+    [LibraryImport("user32.dll")]
+    private static partial nint GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetWindowRect(nint hWnd, out Rect lpRect);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint MonitorFromWindow(nint hwnd, uint dwFlags);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetMonitorInfoW")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetMonitorInfo(nint hMonitor, ref MonitorInfo lpmi);
+
+    [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(nint hWnd, StringBuilder lpClassName, int nMaxCount);
+
     public static void ApplyOverlayStyle(nint hwnd, bool clickThrough)
     {
         if (hwnd == 0) return;
@@ -60,17 +94,12 @@ internal static partial class Win32Interop
         SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
     }
 
-    public static void ReassertTopMost(nint hwnd)
+    public static (bool DragOk, bool HideOk) RegisterOverlayHotkeys(nint hwnd)
     {
-        if (hwnd != 0)
-            SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
-    }
-
-    public static void RegisterOverlayHotkeys(nint hwnd)
-    {
-        if (hwnd == 0) return;
-        RegisterHotKey(hwnd, HotkeyDragId, ModControl | ModAlt, VkL);
-        RegisterHotKey(hwnd, HotkeyHideId, ModControl | ModAlt, VkH);
+        if (hwnd == 0) return (false, false);
+        bool drag = RegisterHotKey(hwnd, HotkeyDragId, ModControl | ModAlt, VkL);
+        bool hide = RegisterHotKey(hwnd, HotkeyHideId, ModControl | ModAlt, VkH);
+        return (drag, hide);
     }
 
     public static void UnregisterOverlayHotkeys(nint hwnd)
@@ -81,19 +110,40 @@ internal static partial class Win32Interop
     }
 
     /// <summary>
-    /// Returns true when a D3D exclusive fullscreen app or presentation mode is active (QUNS 3 or 4).
+    /// Detects exclusive Direct3D fullscreen (QUNS 3/4) AND borderless fullscreen foreground apps.
     /// </summary>
-    public static bool IsFullscreenAppActive()
+    public static bool IsFullscreenAppActive(nint ownOverlayHwnd = 0, nint ownSettingsHwnd = 0)
     {
         try
         {
-            if (SHQueryUserNotificationState(out int state) == 0)
-                return state is 3 or 4; // QUNS_RUNNING_D3D_FULL_SCREEN (3) or QUNS_PRESENTATION_MODE (4)
+            if (SHQueryUserNotificationState(out int state) == 0 && state is 3 or 4)
+                return true;
+
+            nint fg = GetForegroundWindow();
+            if (fg == 0 || fg == ownOverlayHwnd || fg == ownSettingsHwnd) return false;
+
+            var cls = new StringBuilder(64);
+            if (GetClassName(fg, cls, cls.Capacity) > 0)
+            {
+                string className = cls.ToString();
+                if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Windows.UI.Core.CoreWindow")
+                    return false;
+            }
+
+            if (!GetWindowRect(fg, out Rect winRect)) return false;
+            nint mon = MonitorFromWindow(fg, MonitorDefaultToNearest);
+            if (mon == 0) return false;
+
+            var mi = new MonitorInfo { cbSize = (uint)Marshal.SizeOf<MonitorInfo>() };
+            if (!GetMonitorInfo(mon, ref mi)) return false;
+
+            var m = mi.rcMonitor;
+            return winRect.Left <= m.Left && winRect.Top <= m.Top &&
+                   winRect.Right >= m.Right && winRect.Bottom >= m.Bottom;
         }
         catch
         {
-            // Ignore shell query failures on non-standard sessions
+            return false;
         }
-        return false;
     }
 }

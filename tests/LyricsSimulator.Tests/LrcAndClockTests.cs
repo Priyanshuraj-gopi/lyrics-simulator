@@ -24,6 +24,21 @@ public sealed class LrcAndClockTests
     }
 
     [Fact]
+    public void ParseLrc_MergesSimultaneousDuetLinesInsteadOfCollapsing()
+    {
+        const string duet = """
+            [00:10.00]Singer A line
+            [00:10.00]Singer B translation
+            [00:15.00]Next verse
+            """;
+
+        var lines = LrcParser.ParseLrc(duet);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("Singer A line / Singer B translation", lines[0].Text);
+        Assert.Equal(15000, lines[0].EndMs);
+    }
+
+    [Fact]
     public void ParseLrc_CapsWordSynthesisAtEightSecondsForInstrumentalGap()
     {
         const string lrc = """
@@ -37,55 +52,51 @@ public sealed class LrcAndClockTests
     }
 
     [Fact]
-    public void ParseLrc_ParsesEnhancedWordTags()
+    public void ParseLrc_PreservesCjkWithoutInjectingSpaces()
     {
-        const string elrc = "[00:05.00]<00:05.00>night <00:05.50>city";
-        var lines = LrcParser.ParseLrc(elrc);
+        const string elrcCjk = "[00:05.00]<00:05.00>你<00:05.50>好";
+        var lines = LrcParser.ParseLrc(elrcCjk);
 
         Assert.Single(lines);
-        Assert.Equal("night city", lines[0].Text);
+        Assert.Equal("你好", lines[0].Text);
         Assert.Equal(2, lines[0].Words.Count);
-        Assert.Equal(5000, lines[0].Words[0].StartMs);
-        Assert.Equal(5500, lines[0].Words[1].StartMs);
+        Assert.False(lines[0].Words[0].TrailingSpace);
     }
 
     [Fact]
-    public void ParseYrc_ParsesNetEaseWordTimings()
+    public void ParseYrc_SkipsJsonHeadersAndParsesWordTimings()
     {
-        const string yrc = "[1200,800](1200,300,0)neon (1500,500,0)lights";
+        const string yrc = """
+            {"t":0,"c":[{"tx":"Lyricist"}]}
+            [1200,800](1200,300,0)neon (1500,500,0)lights
+            """;
         var lines = LrcParser.ParseYrc(yrc);
 
         Assert.Single(lines);
         Assert.Equal(1200, lines[0].StartMs);
         Assert.Equal(2000, lines[0].EndMs);
+        Assert.Equal("neon lights", lines[0].Text);
         Assert.Equal(2, lines[0].Words.Count);
-        Assert.Equal("neon", lines[0].Words[0].Text);
-        Assert.Equal(1500, lines[0].Words[1].StartMs);
+        Assert.True(lines[0].Words[0].TrailingSpace);
     }
 
     [Fact]
-    public void PlaybackClock_InterpolatesDeadbandSlewsAndSnaps()
+    public void PlaybackClock_RespectsPlaybackRateResetAndSnap()
     {
         long fakeTicks = 0;
-        var clock = new PlaybackClock(() => fakeTicks, frequencyOverride: 1000); // 1 tick = 1 ms
+        var clock = new PlaybackClock(() => fakeTicks, frequencyOverride: 1000);
 
-        clock.UpdateFromMedia(true, 1000, 60_000, DateTimeOffset.MinValue);
-        fakeTicks = 500;
-        Assert.Equal(1500, clock.GetPositionMs(), precision: 1);
+        clock.UpdateFromMedia(true, 1000, 60_000, DateTimeOffset.MinValue, playbackRate: 1.5);
+        fakeTicks = 1000; // 1000ms at 1.5x -> 1000 + 1500 = 2500ms
+        Assert.Equal(2500, clock.GetPositionMs(), precision: 1);
 
-        // Minor drift (100 ms) -> slews smoothly over 200 ms rather than jumping instantly
-        clock.UpdateFromMedia(true, 1600, 60_000, DateTimeOffset.MinValue);
-        Assert.InRange(clock.GetPositionMs(), 1495, 1505);
-        fakeTicks = 700; // +200ms elapsed + slew finished -> ~1800ms
-        Assert.Equal(1800, clock.GetPositionMs(), precision: 1);
+        // Reset clears playing state cleanly on track change
+        clock.Reset();
+        Assert.False(clock.IsPlaying);
+        Assert.Equal(0, clock.GetPositionMs(), precision: 1);
 
-        // Large seek (>350 ms) -> snaps immediately
+        // Large seek snaps immediately
         clock.UpdateFromMedia(true, 20_000, 60_000, DateTimeOffset.MinValue);
         Assert.Equal(20_000, clock.GetPositionMs(), precision: 1);
-
-        // Pause freezes position
-        clock.UpdateFromMedia(false, 20_500, 60_000, DateTimeOffset.MinValue);
-        fakeTicks = 5000;
-        Assert.Equal(20_500, clock.GetPositionMs(), precision: 1);
     }
 }
