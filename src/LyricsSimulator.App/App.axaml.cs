@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.ApplicationLifetimes;
@@ -7,6 +6,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using LyricsSimulator.App.Platform;
 using LyricsSimulator.App.UI;
+using LyricsSimulator.Core.Engine;
 using LyricsSimulator.Core.Models;
 using LyricsSimulator.Core.Rendering;
 
@@ -14,6 +14,9 @@ namespace LyricsSimulator.App;
 
 public partial class App : Application
 {
+    private readonly PlaybackClock _clock = new();
+    private readonly LyricsService _lyricsService = new(SettingsStore.CacheDir);
+
     private AppSettings _settings = new();
     private OverlayWindow? _overlay;
     private SettingsWindow? _settingsWindow;
@@ -21,12 +24,10 @@ public partial class App : Application
     private TrayIcon? _tray;
     private NativeMenuItem? _trackMenuItem;
     private DispatcherTimer? _renderTimer;
+    private CancellationTokenSource? _lyricsCts;
 
-    private bool _isPlaying;
-    private double _anchorPosMs;
-    private double _durationMs;
-    private DateTimeOffset _anchorUtc = DateTimeOffset.UtcNow;
     private TrackInfo _currentTrack;
+    private uint _accentArgb = StyleTheme.StudioDefault.AccentArgb;
     private IReadOnlyList<LyricLine> _activeLines = SampleLyrics.PreviewLines;
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
@@ -99,6 +100,9 @@ public partial class App : Application
         var settingsItem = new NativeMenuItem("Settings & Studio Gallery...");
         settingsItem.Click += (_, _) => OpenSettings();
 
+        var reloadItem = new NativeMenuItem("Reload Current Lyrics");
+        reloadItem.Click += (_, _) => _ = FetchLyricsForCurrentTrackAsync(bypassCache: true);
+
         var quitItem = new NativeMenuItem("Quit");
         quitItem.Click += (_, _) => desktop.Shutdown();
 
@@ -108,6 +112,7 @@ public partial class App : Application
         menu.Add(toggleShow);
         menu.Add(toggleDrag);
         menu.Add(resetPos);
+        menu.Add(reloadItem);
         menu.Add(settingsItem);
         menu.Add(new NativeMenuItemSeparator());
         menu.Add(quitItem);
@@ -134,24 +139,62 @@ public partial class App : Application
     {
         Dispatcher.UIThread.Post(() =>
         {
+            bool trackSwitched = track.NormalizedKey != _currentTrack.NormalizedKey;
             _currentTrack = track;
             string label = track.IsEmpty ? "Idle — No active media" : $"{track.Artist} — {track.Title}";
             if (_trackMenuItem != null)
                 _trackMenuItem.Header = label;
             _settingsWindow?.UpdateActiveSource(track.IsEmpty ? "Sample Preview" : label);
-            // Phase 2 integration: Brother's LyricsService + AlbumPalette plug in here
+
+            if (track.ThumbnailBytes is { Length: > 0 } && _settings.UseAlbumPalette)
+                _accentArgb = AlbumPalette.ExtractAccentArgb(track.ThumbnailBytes, StyleTheme.StudioDefault.AccentArgb);
+            else if (trackSwitched)
+                _accentArgb = StyleTheme.StudioDefault.AccentArgb;
+
+            if (trackSwitched)
+            {
+                _activeLines = track.IsEmpty ? SampleLyrics.PreviewLines : [];
+                if (!track.IsEmpty)
+                    _ = FetchLyricsForCurrentTrackAsync(bypassCache: false);
+            }
+
             TickRender();
         });
+    }
+
+    private async Task FetchLyricsForCurrentTrackAsync(bool bypassCache)
+    {
+        var track = _currentTrack;
+        if (track.IsEmpty) return;
+
+        _lyricsCts?.Cancel();
+        _lyricsCts?.Dispose();
+        _lyricsCts = new CancellationTokenSource();
+        var token = _lyricsCts.Token;
+
+        try
+        {
+            var doc = await _lyricsService.GetLyricsAsync(track, bypassCache, _settings.EnableNetEaseFallback, token);
+            if (token.IsCancellationRequested || track.NormalizedKey != _currentTrack.NormalizedKey) return;
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                _activeLines = doc?.Lines ?? [];
+                string status = doc == null
+                    ? $"{track.Artist} — {track.Title} (No lyrics)"
+                    : $"{track.Artist} — {track.Title} [{doc.Source}]";
+                _settingsWindow?.UpdateActiveSource(status);
+                TickRender();
+            });
+        }
+        catch (OperationCanceledException) { }
     }
 
     private void OnPlaybackUpdated(bool isPlaying, double posMs, double durMs, DateTimeOffset updated)
     {
         Dispatcher.UIThread.Post(() =>
         {
-            _isPlaying = isPlaying;
-            _anchorPosMs = posMs;
-            _durationMs = durMs;
-            _anchorUtc = updated;
+            _clock.UpdateFromMedia(isPlaying, posMs, durMs, updated);
 
             if (isPlaying && _settings.OverlayVisible)
                 _renderTimer?.Start();
@@ -167,15 +210,18 @@ public partial class App : Application
         if (_overlay == null || !_overlay.IsVisible) return;
         if (_settings.HideInFullscreen && Win32Interop.IsFullscreenAppActive()) return;
 
-        double pos = _isPlaying
-            ? _anchorPosMs + (DateTimeOffset.UtcNow - _anchorUtc).TotalMilliseconds + _settings.GlobalOffsetMs
-            : _anchorPosMs + _settings.GlobalOffsetMs;
-        if (_durationMs > 0) pos = Math.Clamp(pos, 0, _durationMs);
+        double pos = _clock.GetPositionMs(_settings.GlobalOffsetMs);
+        var frame = SampleLyrics.EvaluateAt(pos, _clock.IsPlaying, _activeLines) with
+        {
+            TrackTitle = _currentTrack.Title,
+            Artist = _currentTrack.Artist,
+            DurationMs = _clock.DurationMs > 0 ? _clock.DurationMs : 10200
+        };
 
-        var frame = SampleLyrics.EvaluateAt(pos, _isPlaying, _activeLines);
         var renderer = RendererRegistry.GetById(_settings.ActiveStyleId);
         var theme = StyleTheme.StudioDefault with
         {
+            AccentArgb = _settings.UseAlbumPalette ? _accentArgb : StyleTheme.StudioDefault.AccentArgb,
             FontScale = _settings.FontSizePx / 28f,
             BackdropOpacity = _settings.BackdropOpacity
         };
@@ -189,7 +235,7 @@ public partial class App : Application
         SettingsStore.Save(_settings);
         _overlay.SetLocked(_settings.OverlayLocked);
         if (!_settings.OverlayLocked) _renderTimer?.Start();
-        else if (!_isPlaying) _renderTimer?.Stop();
+        else if (!_clock.IsPlaying) _renderTimer?.Stop();
     }
 
     private void ToggleOverlayVisibility()
@@ -200,7 +246,7 @@ public partial class App : Application
         if (_settings.OverlayVisible)
         {
             _overlay.Show();
-            if (_isPlaying) _renderTimer?.Start();
+            if (_clock.IsPlaying) _renderTimer?.Start();
         }
         else
         {
