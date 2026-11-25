@@ -23,4 +23,11 @@
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
   </ItemGroup>
+
+  <Target Name="StripNativePdbsAfterPublish" AfterTargets="Publish">
+    <ItemGroup>
+      <PublishPdb Include="$(PublishDir)*.pdb" />
+    </ItemGroup>
+    <Delete Files="@(PublishPdb)" />
+  </Target>
 </Project>
