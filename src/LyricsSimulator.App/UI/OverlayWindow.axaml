@@ -2,7 +2,8 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:ui="using:LyricsSimulator.App.UI"
         x:Class="LyricsSimulator.App.UI.OverlayWindow"
-        Title="Lyrics Simulator Overlay"
+        Title="Lyrics Simulator"
+        Icon="avares://LyricsSimulator.App/Assets/app.ico"
         Width="820"
         Height="210"
         MinWidth="360"
@@ -11,16 +12,41 @@
         TransparencyLevelHint="AcrylicBlur, Transparent"
         Background="Transparent"
         Topmost="True"
-        ShowInTaskbar="False"
+        ShowInTaskbar="True"
+        ShowActivated="False"
         CanResize="True">
   <Grid>
     <ui:LyricCanvasControl x:Name="Canvas" Margin="-8" />
 
-    <!-- Always-visible compact Apple frosted style dropdown pill -->
-    <ComboBox x:Name="OverlayStyleCombo"
-              HorizontalAlignment="Right"
-              VerticalAlignment="Top"
-              Margin="0,10,12,0"
+    <!-- Always-visible compact Apple frosted style dropdown + fullscreen pill -->
+    <StackPanel x:Name="FloatingBar"
+                Orientation="Horizontal"
+                Spacing="6"
+                HorizontalAlignment="Right"
+                VerticalAlignment="Top"
+                Margin="0,12,14,0">
+      <ComboBox x:Name="OverlayStyleCombo"
+                Padding="9,3"
+                MinHeight="24"
+                FontSize="11"
+                FontWeight="SemiBold"
+                Foreground="#F3F4F6"
+                Background="#52161A24"
+                BorderBrush="#4CFFFFFF"
+                BorderThickness="1"
+                CornerRadius="12"
+                DropDownClosed="OnOverlayStyleDropDownClosed"
+                SelectionChanged="OnOverlayStyleSelectionChanged"
+                ToolTip.Tip="Switch lyric visual style">
+        <ComboBox.ItemTemplate>
+          <DataTemplate x:DataType="ui:StyleOption">
+            <TextBlock Text="{Binding DisplayName}" FontSize="11.5" FontWeight="SemiBold" Foreground="#F3F4F6" />
+          </DataTemplate>
+        </ComboBox.ItemTemplate>
+      </ComboBox>
+      <Button x:Name="FullscreenBtn"
+              Content="⛶ Full"
+              Click="OnToggleFullscreen"
               Padding="9,3"
               MinHeight="24"
               FontSize="11"
@@ -30,15 +56,8 @@
               BorderBrush="#4CFFFFFF"
               BorderThickness="1"
               CornerRadius="12"
-              DropDownClosed="OnOverlayStyleDropDownClosed"
-              SelectionChanged="OnOverlayStyleSelectionChanged"
-              ToolTip.Tip="Switch lyric visual style">
-      <ComboBox.ItemTemplate>
-        <DataTemplate x:DataType="ui:StyleOption">
-          <TextBlock Text="{Binding DisplayName}" FontSize="11.5" FontWeight="SemiBold" Foreground="#F3F4F6" />
-        </DataTemplate>
-      </ComboBox.ItemTemplate>
-    </ComboBox>
+              ToolTip.Tip="Toggle Full Screen (Esc / F11 to exit)" />
+    </StackPanel>
 
     <!-- Drag / Calibrate chrome: visible ONLY when unlocked (Ctrl+Alt+L) -->
     <Border x:Name="DragChrome"
@@ -92,6 +111,7 @@
               <Button Content="+50ms" Click="OnNudgeLater" Padding="7,2" FontSize="10" Background="#1A1D24" Foreground="#F3F4F6" BorderBrush="#2A2E39" BorderThickness="1" CornerRadius="6" />
             </StackPanel>
             <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+              <Button x:Name="DragFullscreenBtn" Content="Full Screen" Click="OnToggleFullscreen" Padding="8,2" FontSize="10" Background="#1A1D24" Foreground="#F3F4F6" BorderBrush="#2A2E39" BorderThickness="1" CornerRadius="6" />
               <Button Content="LOCK" Click="OnLockClicked" Padding="10,2" FontSize="10" FontWeight="SemiBold" Background="#E5A93C" Foreground="#101114" CornerRadius="6" />
               <Button Content="HIDE" Click="OnHideClicked" Padding="8,2" FontSize="10" Background="#1A1D24" Foreground="#9CA3AF" BorderBrush="#2A2E39" BorderThickness="1" CornerRadius="6" />
             </StackPanel>

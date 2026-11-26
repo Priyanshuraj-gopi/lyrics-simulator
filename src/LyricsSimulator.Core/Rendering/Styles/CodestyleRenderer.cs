@@ -20,6 +20,9 @@ public sealed class CodestyleRenderer : ILyricRenderer
         scratch.StrokePaint.StrokeWidth = 1f;
         canvas.DrawRoundRect(rect, 8, 8, scratch.StrokePaint);
 
+        if (scratch.IsFullScreen)
+            FisheyeRenderer.DrawFullscreenBorderGlow(canvas, size, scratch);
+
         if (FisheyeRenderer.ShouldDrawIntroOrEmpty(in frame, canvas, size, in theme, scratch))
             return;
 

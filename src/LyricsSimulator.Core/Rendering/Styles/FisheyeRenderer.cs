@@ -84,62 +84,109 @@ public sealed class FisheyeRenderer : ILyricRenderer
 
     internal static void DrawCardSurface(SKCanvas canvas, SKSize size, float backdropOpacity, float radius, RenderScratch scratch)
     {
-        if (backdropOpacity <= 0.01f) return;
-        var rect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
-        var bg = new SKColor(scratch.SmoothBackdropArgb);
+        if (backdropOpacity > 0.01f)
+        {
+            var rect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
+            var bg = new SKColor(scratch.SmoothBackdropArgb);
+            var accent = new SKColor(scratch.SmoothAccentArgb);
+
+            // Apple optical glass wash over native frosted blur: clear album-tinted gradient + luminous top specular edge
+            byte topAlpha = (byte)Math.Clamp(backdropOpacity * 72f, 8, 76);
+            byte botAlpha = (byte)Math.Clamp(backdropOpacity * 102f, 12, 108);
+            var topTint = new SKColor(
+                (byte)Math.Min(255, bg.Red + 12),
+                (byte)Math.Min(255, bg.Green + 12),
+                (byte)Math.Min(255, bg.Blue + 14),
+                topAlpha);
+            var botTint = new SKColor(bg.Red, bg.Green, bg.Blue, botAlpha);
+
+            using (var bodyGrad = SKShader.CreateLinearGradient(
+                new SKPoint(rect.Left, rect.Top),
+                new SKPoint(rect.Left, rect.Bottom),
+                [topTint, botTint],
+                SKShaderTileMode.Clamp))
+            {
+                scratch.FillPaint.Shader = bodyGrad;
+                canvas.DrawRoundRect(rect, radius, radius, scratch.FillPaint);
+                scratch.FillPaint.Shader = null;
+            }
+
+            // Clean album-color radial glow shimmer anchored gently behind top focus
+            canvas.Save();
+            canvas.ClipRect(rect);
+            byte auraAlpha = (byte)Math.Clamp(backdropOpacity * 68f, 8, 64);
+            using (var auraShader = SKShader.CreateRadialGradient(
+                new SKPoint(rect.Left + rect.Width * 0.35f, rect.Top + rect.Height * 0.18f),
+                Math.Max(rect.Width * 0.62f, 150f),
+                [new SKColor(accent.Red, accent.Green, accent.Blue, auraAlpha), SKColors.Transparent],
+                SKShaderTileMode.Clamp))
+            {
+                scratch.FillPaint.Shader = auraShader;
+                canvas.DrawRect(rect, scratch.FillPaint);
+                scratch.FillPaint.Shader = null;
+            }
+            canvas.Restore();
+
+            // Crisp 1px optical specular rim (top bright highlight fading into album-tinted edge)
+            byte rimTop = (byte)Math.Clamp(backdropOpacity * 130f, 24, 96);
+            byte rimBot = (byte)Math.Clamp(backdropOpacity * 60f, 10, 44);
+            using (var borderGrad = SKShader.CreateLinearGradient(
+                new SKPoint(rect.Left, rect.Top),
+                new SKPoint(rect.Left, rect.Bottom),
+                [new SKColor(255, 255, 255, rimTop), new SKColor(accent.Red, accent.Green, accent.Blue, rimBot)],
+                SKShaderTileMode.Clamp))
+            {
+                scratch.StrokePaint.Shader = borderGrad;
+                scratch.StrokePaint.StrokeWidth = 1f;
+                canvas.DrawRoundRect(rect, radius, radius, scratch.StrokePaint);
+                scratch.StrokePaint.Shader = null;
+            }
+        }
+
+        if (scratch.IsFullScreen)
+            DrawFullscreenBorderGlow(canvas, size, scratch);
+    }
+
+    internal static void DrawFullscreenBorderGlow(SKCanvas canvas, SKSize size, RenderScratch scratch)
+    {
+        var borderRect = new SKRect(9f, 9f, size.Width - 9f, size.Height - 9f);
         var accent = new SKColor(scratch.SmoothAccentArgb);
+        accent.ToHsl(out float h, out float s, out float l);
+        var warmShift = SKColor.FromHsl((h + 52f) % 360f, Math.Max(s, 72f), Math.Clamp(l, 58f, 76f));
+        var coolShift = SKColor.FromHsl((h + 300f) % 360f, Math.Max(s, 70f), Math.Clamp(l, 56f, 74f));
 
-        // Apple optical glass wash over native frosted blur: clear album-tinted gradient + luminous top specular edge
-        byte topAlpha = (byte)Math.Clamp(backdropOpacity * 72f, 8, 76);
-        byte botAlpha = (byte)Math.Clamp(backdropOpacity * 102f, 12, 108);
-        var topTint = new SKColor(
-            (byte)Math.Min(255, bg.Red + 12),
-            (byte)Math.Min(255, bg.Green + 12),
-            (byte)Math.Min(255, bg.Blue + 14),
-            topAlpha);
-        var botTint = new SKColor(bg.Red, bg.Green, bg.Blue, botAlpha);
+        float pulse = 0.85f + 0.15f * MathF.Sin(scratch.SmoothTimeSec * 2.8f + scratch.SmoothWord * 1.4f);
+        float angle = (scratch.SmoothTimeSec * 38f) % 360f;
+        var rot = SKMatrix.CreateRotationDegrees(angle, size.Width * 0.5f, size.Height * 0.5f);
 
-        using (var bodyGrad = SKShader.CreateLinearGradient(
-            new SKPoint(rect.Left, rect.Top),
-            new SKPoint(rect.Left, rect.Bottom),
-            [topTint, botTint],
-            SKShaderTileMode.Clamp))
-        {
-            scratch.FillPaint.Shader = bodyGrad;
-            canvas.DrawRoundRect(rect, radius, radius, scratch.FillPaint);
-            scratch.FillPaint.Shader = null;
-        }
+        using var sweep = SKShader.CreateSweepGradient(
+            new SKPoint(size.Width * 0.5f, size.Height * 0.5f),
+            [
+                WithAlpha(accent, 0.88f * pulse),
+                WithAlpha(warmShift, 0.85f * pulse),
+                WithAlpha(coolShift, 0.82f * pulse),
+                WithAlpha(accent, 0.88f * pulse)
+            ],
+            null,
+            SKShaderTileMode.Clamp,
+            0f,
+            360f,
+            rot);
 
-        // Clean album-color radial glow shimmer anchored gently behind top focus
         canvas.Save();
-        canvas.ClipRect(rect);
-        byte auraAlpha = (byte)Math.Clamp(backdropOpacity * 68f, 8, 64);
-        using (var auraShader = SKShader.CreateRadialGradient(
-            new SKPoint(rect.Left + rect.Width * 0.35f, rect.Top + rect.Height * 0.18f),
-            Math.Max(rect.Width * 0.62f, 150f),
-            [new SKColor(accent.Red, accent.Green, accent.Blue, auraAlpha), SKColors.Transparent],
-            SKShaderTileMode.Clamp))
-        {
-            scratch.FillPaint.Shader = auraShader;
-            canvas.DrawRect(rect, scratch.FillPaint);
-            scratch.FillPaint.Shader = null;
-        }
-        canvas.Restore();
+        canvas.ClipRect(new SKRect(8, 8, size.Width - 8, size.Height - 8));
 
-        // Crisp 1px optical specular rim (top bright highlight fading into album-tinted edge)
-        byte rimTop = (byte)Math.Clamp(backdropOpacity * 130f, 24, 96);
-        byte rimBot = (byte)Math.Clamp(backdropOpacity * 60f, 10, 44);
-        using (var borderGrad = SKShader.CreateLinearGradient(
-            new SKPoint(rect.Left, rect.Top),
-            new SKPoint(rect.Left, rect.Bottom),
-            [new SKColor(255, 255, 255, rimTop), new SKColor(accent.Red, accent.Green, accent.Blue, rimBot)],
-            SKShaderTileMode.Clamp))
-        {
-            scratch.StrokePaint.Shader = borderGrad;
-            scratch.StrokePaint.StrokeWidth = 1f;
-            canvas.DrawRoundRect(rect, radius, radius, scratch.StrokePaint);
-            scratch.StrokePaint.Shader = null;
-        }
+        scratch.FullscreenGlowPaint.Shader = sweep;
+        scratch.FullscreenGlowPaint.StrokeWidth = 14f + 4f * pulse;
+        canvas.DrawRect(borderRect, scratch.FullscreenGlowPaint);
+        scratch.FullscreenGlowPaint.Shader = null;
+
+        scratch.StrokePaint.Shader = sweep;
+        scratch.StrokePaint.StrokeWidth = 2.6f;
+        canvas.DrawRect(borderRect, scratch.StrokePaint);
+        scratch.StrokePaint.Shader = null;
+
+        canvas.Restore();
     }
 
     private static void DrawFisheyeFocalLine(

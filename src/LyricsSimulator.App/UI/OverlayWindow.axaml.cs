@@ -22,6 +22,11 @@ public partial class OverlayWindow : Window
     private bool _suppressPersist;
     private bool _syncingStyle;
     private bool _tempClickThroughReleased;
+    private bool _isFullscreen;
+    private double _preFsW;
+    private double _preFsH;
+    private int _preFsX;
+    private int _preFsY;
     private bool? _lastFrostEnabled;
     private HotkeyRegistrationResult _hotkeys;
     private AppSettings _settings = new();
@@ -32,6 +37,7 @@ public partial class OverlayWindow : Window
     public event Action? LockToggled;
     public event Action? HideRequested;
     public event Action<string>? StyleSelected;
+    public event Action? FullscreenToggled;
     public event Action? RecenterRequested;
 
     public OverlayWindow()
@@ -54,6 +60,16 @@ public partial class OverlayWindow : Window
         PointerPressed += OnWindowPointerPressed;
         PositionChanged += (_, _) => SchedulePersistBounds();
         SizeChanged += (_, _) => SchedulePersistBounds();
+        PropertyChanged += (_, args) =>
+        {
+            if (args.Property == WindowStateProperty)
+            {
+                if (WindowState == WindowState.Minimized)
+                    _hoverHitTimer.Stop();
+                else if (_locked && IsVisible && _hwnd != 0 && !_hoverHitTimer.IsEnabled)
+                    _hoverHitTimer.Start();
+            }
+        };
     }
 
     public void BindSettings(AppSettings settings)
@@ -93,12 +109,61 @@ public partial class OverlayWindow : Window
         _locked = locked;
         _tempClickThroughReleased = false;
         DragChrome.IsVisible = !locked;
-        if (OverlayStyleCombo != null) OverlayStyleCombo.IsVisible = locked;
+        if (FloatingBar != null) FloatingBar.IsVisible = locked;
         Win32Interop.ApplyOverlayStyle(_hwnd, locked);
         if (locked && IsVisible && _hwnd != 0)
             _hoverHitTimer.Start();
         else
             _hoverHitTimer.Stop();
+    }
+
+    public void SetFullscreen(bool fullscreen)
+    {
+        if (_isFullscreen == fullscreen) return;
+        _isFullscreen = fullscreen;
+        _suppressPersist = true;
+        try
+        {
+            if (fullscreen)
+            {
+                _preFsW = Width;
+                _preFsH = Height;
+                _preFsX = Position.X;
+                _preFsY = Position.Y;
+                CanResize = false;
+
+                var scr = Screens.ScreenFromWindow(this) ?? Screens.Primary ?? (Screens.All.Count > 0 ? Screens.All[0] : null);
+                if (scr != null)
+                {
+                    double scale = scr.Scaling > 0.1 ? scr.Scaling : 1.0;
+                    Position = scr.Bounds.Position;
+                    Width = scr.Bounds.Width / scale;
+                    Height = scr.Bounds.Height / scale;
+                }
+            }
+            else
+            {
+                CanResize = true;
+                if (_preFsW >= 360 && _preFsH >= 120)
+                {
+                    Width = _preFsW;
+                    Height = _preFsH;
+                    Position = new PixelPoint(_preFsX, _preFsY);
+                }
+            }
+        }
+        finally
+        {
+            _suppressPersist = false;
+        }
+
+        if (FullscreenBtn != null) FullscreenBtn.Content = fullscreen ? "✕ Exit" : "⛶ Full";
+        if (DragFullscreenBtn != null) DragFullscreenBtn.Content = fullscreen ? "Exit Full" : "Full Screen";
+
+        if (_hwnd != 0)
+            Win32Interop.ApplyAppleFrostBackdrop(_hwnd, _lastFrostEnabled ?? (_settings.BackdropOpacity > 0.01f), rounded: !fullscreen);
+
+        if (!fullscreen) ClampToVisibleScreen();
     }
 
     public void RenderFrame(ILyricRenderer renderer, in LyricFrame frame, in StyleTheme theme)
@@ -107,7 +172,7 @@ public partial class OverlayWindow : Window
         if (_hwnd != 0 && _lastFrostEnabled != frost)
         {
             _lastFrostEnabled = frost;
-            Win32Interop.ApplyAppleFrostBackdrop(_hwnd, frost);
+            Win32Interop.ApplyAppleFrostBackdrop(_hwnd, frost, rounded: !_isFullscreen);
         }
         Canvas.UpdateState(renderer, in frame, in theme);
     }
@@ -131,9 +196,19 @@ public partial class OverlayWindow : Window
         }
         Win32Interop.ApplyOverlayStyle(_hwnd, _locked);
         _lastFrostEnabled = _settings.BackdropOpacity > 0.01f;
-        Win32Interop.ApplyAppleFrostBackdrop(_hwnd, _lastFrostEnabled.Value);
+        Win32Interop.ApplyAppleFrostBackdrop(_hwnd, _lastFrostEnabled.Value, rounded: !_isFullscreen);
         if (_locked && IsVisible) _hoverHitTimer.Start();
         ClampToVisibleScreen();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        base.OnKeyDown(e);
+        if (_isFullscreen && e.Key is Key.Escape or Key.F11)
+        {
+            e.Handled = true;
+            FullscreenToggled?.Invoke();
+        }
     }
 
     protected override void OnClosed(EventArgs e)
@@ -151,6 +226,7 @@ public partial class OverlayWindow : Window
 
     public void ClampToVisibleScreen()
     {
+        if (_isFullscreen) return;
         var all = Screens.All;
         if (all.Count == 0) return;
 
@@ -229,7 +305,7 @@ public partial class OverlayWindow : Window
 
     private void SchedulePersistBounds()
     {
-        if (_suppressPersist || !IsVisible || _hwnd == 0) return;
+        if (_suppressPersist || _isFullscreen || !IsVisible || _hwnd == 0) return;
         _settings.HasCustomPosition = true;
         _settings.OverlayX = Position.X;
         _settings.OverlayY = Position.Y;
@@ -242,7 +318,7 @@ public partial class OverlayWindow : Window
     private void UpdateHoverClickThrough()
     {
         if (!_locked || _hwnd == 0 || !IsVisible) return;
-        bool shouldAccept = OverlayStyleCombo.IsDropDownOpen || IsCursorOverStyleCombo();
+        bool shouldAccept = OverlayStyleCombo.IsDropDownOpen || IsCursorOverFloatingBar();
         if (shouldAccept != _tempClickThroughReleased)
         {
             _tempClickThroughReleased = shouldAccept;
@@ -250,14 +326,14 @@ public partial class OverlayWindow : Window
         }
     }
 
-    private bool IsCursorOverStyleCombo()
+    private bool IsCursorOverFloatingBar()
     {
-        if (OverlayStyleCombo == null || !OverlayStyleCombo.IsVisible || OverlayStyleCombo.Bounds.Width <= 1)
+        if (FloatingBar == null || !FloatingBar.IsVisible || FloatingBar.Bounds.Width <= 1)
             return false;
         if (!Win32Interop.TryGetCursorPos(out int cx, out int cy))
             return false;
-        var tl = OverlayStyleCombo.PointToScreen(new Point(0, 0));
-        var br = OverlayStyleCombo.PointToScreen(new Point(OverlayStyleCombo.Bounds.Width, OverlayStyleCombo.Bounds.Height));
+        var tl = FloatingBar.PointToScreen(new Point(0, 0));
+        var br = FloatingBar.PointToScreen(new Point(FloatingBar.Bounds.Width, FloatingBar.Bounds.Height));
         return cx >= tl.X - 4 && cx <= br.X + 4 && cy >= tl.Y - 4 && cy <= br.Y + 4;
     }
 
@@ -273,6 +349,7 @@ public partial class OverlayWindow : Window
 
     private void OnOverlayStyleDropDownClosed(object? sender, EventArgs e) => UpdateHoverClickThrough();
 
+    private void OnToggleFullscreen(object? sender, RoutedEventArgs e) => FullscreenToggled?.Invoke();
     private void OnNudgeEarlier(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(-50);
     private void OnNudgeLater(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(50);
     private void OnLockClicked(object? sender, RoutedEventArgs e) => LockToggled?.Invoke();

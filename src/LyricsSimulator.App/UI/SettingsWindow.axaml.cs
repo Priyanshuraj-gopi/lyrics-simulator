@@ -41,6 +41,7 @@ public partial class SettingsWindow : Window
     public event Action? ReloadLyricsRequested;
     public event Action? PaletteToggleRequested;
     public event Action? VisibilityToggleRequested;
+    public event Action? FullscreenToggleRequested;
     public event Action? ResetPositionRequested;
 
     public SettingsWindow() : this(new AppSettings()) { }
@@ -177,6 +178,12 @@ public partial class SettingsWindow : Window
     {
         if (VisibilityBtn != null)
             VisibilityBtn.Content = visible ? "Overlay: Visible" : "Overlay: Hidden";
+    }
+
+    public void SyncFullscreenState(bool fullscreen)
+    {
+        if (FullscreenBtn != null)
+            FullscreenBtn.Content = fullscreen ? "Exit Full Screen" : "Full Screen";
     }
 
     private static string GetTagline(string id) => id switch
@@ -326,5 +333,6 @@ public partial class SettingsWindow : Window
 
     private void OnToggleDragMode(object? sender, RoutedEventArgs e) => DragModeRequested?.Invoke();
     private void OnToggleVisibility(object? sender, RoutedEventArgs e) => VisibilityToggleRequested?.Invoke();
+    private void OnToggleFullscreen(object? sender, RoutedEventArgs e) => FullscreenToggleRequested?.Invoke();
     private void OnResetPosition(object? sender, RoutedEventArgs e) => ResetPositionRequested?.Invoke();
 }

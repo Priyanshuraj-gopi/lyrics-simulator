@@ -33,6 +33,13 @@ public sealed class RenderScratch : IDisposable
         Style = SKPaintStyle.Fill,
         MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 6f)
     };
+    public SKPaint FullscreenGlowPaint { get; } = new()
+    {
+        IsAntialias = true,
+        Style = SKPaintStyle.Stroke,
+        StrokeWidth = 14f,
+        MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 16f)
+    };
     public SKPath Path { get; } = new();
 
     public SKFont DisplayFont { get; } = new(
@@ -212,9 +219,11 @@ public sealed class RenderScratch : IDisposable
     public float SmoothTimeSec { get; private set; }
     public uint SmoothAccentArgb { get; private set; } = 0xFFE5A93C;
     public uint SmoothBackdropArgb { get; private set; } = 0xFF101218;
+    public bool IsFullScreen { get; private set; }
 
     public void BeginFrame(in LyricFrame frame, in StyleTheme theme)
     {
+        IsFullScreen = theme.IsFullScreen;
         long now = Stopwatch.GetTimestamp();
         float dt = _animInit
             ? (float)Math.Clamp((now - _lastAnimTicks) / (double)Stopwatch.Frequency, 0.0005, 0.05)
@@ -288,6 +297,7 @@ public sealed class RenderScratch : IDisposable
         StrokePaint.Dispose();
         OutlinePaint.Dispose();
         GlowPaint.Dispose();
+        FullscreenGlowPaint.Dispose();
         Path.Dispose();
         DisplayFont.Dispose();
         MonoFont.Dispose();

@@ -269,6 +269,24 @@ public sealed class RendererSmokeTests
         }
     }
 
+    [Fact]
+    public void FullscreenMode_DrawsGlowingPerimeterBordersAcrossStyles()
+    {
+        using var bmp = new SKBitmap(820, 210, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        using var scratch = new RenderScratch();
+        var frame = SampleLyrics.EvaluateAt(4200);
+        var fsTheme = StyleTheme.StudioDefault with { BackdropOpacity = 0f, IsFullScreen = true };
+
+        foreach (ILyricRenderer r in new ILyricRenderer[] { new FisheyeRenderer(), new CodestyleRenderer(), new ConstellationRenderer() })
+        {
+            canvas.Clear(SKColors.Transparent);
+            r.Render(in frame, canvas, new SKSize(820, 210), in fsTheme, scratch);
+            // Edge ring pixels near (10, H/2) must glow brightly even when BackdropOpacity=0
+            Assert.True(bmp.GetPixel(10, 105).Alpha > 100, $"Renderer '{r.Id}' did not render fullscreen perimeter glow");
+        }
+    }
+
     private static int CountVisiblePixels(SKBitmap bmp)
     {
         int count = 0;

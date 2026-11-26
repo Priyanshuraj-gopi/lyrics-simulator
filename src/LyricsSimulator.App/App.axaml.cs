@@ -33,7 +33,9 @@ public partial class App : Application
     private CancellationTokenSource? _lyricsCts;
     private readonly FetchCoordinator _fetchCoordinator = new();
     private bool _fullscreenPaused;
+    private bool _isAppFullscreen;
     private bool _shuttingDown;
+    private IClassicDesktopStyleApplicationLifetime? _desktop;
 
     private TrackInfo _currentTrack = TrackInfo.Empty;
     private double _fetchedDurationMs;
@@ -50,6 +52,7 @@ public partial class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
+            _desktop = desktop;
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             _settings = SettingsStore.Load();
 
@@ -58,7 +61,9 @@ public partial class App : Application
             _overlay.LockToggled += ToggleDragMode;
             _overlay.HideRequested += ToggleOverlayVisibility;
             _overlay.StyleSelected += SelectStyle;
+            _overlay.FullscreenToggled += ToggleFullscreen;
             _overlay.RecenterRequested += ResetOverlayPosition;
+            _overlay.Closed += (_, _) => { if (!_shuttingDown) _desktop?.Shutdown(); };
             _overlay.OffsetNudged += delta =>
             {
                 _settings.GlobalOffsetMs += delta;
@@ -70,18 +75,10 @@ public partial class App : Application
 
             SetupTray(desktop);
 
-            // Create native HWND at launch so Ctrl+Alt+H hotkey registers even if starting hidden
-            if (_settings.OverlayVisible)
-            {
-                _overlay.Show();
-            }
-            else
-            {
-                _overlay.Opacity = 0;
-                _overlay.Show();
-                _overlay.Hide();
-                _overlay.Opacity = 1;
-            }
+            // Show overlay in Taskbar even when starting minimized so user can restore or close it anytime
+            if (!_settings.OverlayVisible)
+                _overlay.WindowState = WindowState.Minimized;
+            _overlay.Show();
             _overlay.SetLocked(_settings.OverlayLocked);
             if (_tray != null && _overlay.HotkeyStatus.HasConflict)
                 _tray.ToolTipText = $"Lyrics Simulator — {_overlay.HotkeyStatus.FormatStatus()}";
@@ -130,6 +127,9 @@ public partial class App : Application
         var toggleDrag = new NativeMenuItem("Unlock / Drag Overlay (Ctrl+Alt+L)");
         toggleDrag.Click += (_, _) => ToggleDragMode();
 
+        var toggleFs = new NativeMenuItem("Toggle Full Screen (F11 / Esc)");
+        toggleFs.Click += (_, _) => ToggleFullscreen();
+
         var styleMenu = new NativeMenu();
         foreach (var renderer in RendererRegistry.All)
         {
@@ -162,6 +162,7 @@ public partial class App : Application
         menu.Add(new NativeMenuItemSeparator());
         menu.Add(toggleShow);
         menu.Add(toggleDrag);
+        menu.Add(toggleFs);
         menu.Add(stylesRoot);
         menu.Add(resetPos);
         menu.Add(reloadItem);
@@ -209,7 +210,7 @@ public partial class App : Application
 
     private void CheckFullscreenState()
     {
-        if (_shuttingDown || !_settings.HideInFullscreen || !_settings.OverlayVisible || _overlay == null) return;
+        if (_shuttingDown || _isAppFullscreen || !_settings.HideInFullscreen || !_settings.OverlayVisible || _overlay == null) return;
         nint settingsHwnd = _settingsWindow?.TryGetPlatformHandle()?.Handle ?? 0;
         bool fs = Win32Interop.IsFullscreenAppActive(_overlay.Hwnd, settingsHwnd);
 
@@ -415,12 +416,14 @@ public partial class App : Application
         };
 
         var renderer = RendererRegistry.GetById(_settings.ActiveStyleId);
+        float fsScale = _isAppFullscreen ? (float)Math.Clamp(_overlay.Height / 340.0, 1.35, 2.35) : 1.0f;
         var theme = StyleTheme.StudioDefault with
         {
             AccentArgb = _settings.UseAlbumPalette ? _accentArgb : StyleTheme.StudioDefault.AccentArgb,
             BackdropArgb = _settings.UseAlbumPalette ? _backdropArgb : StyleTheme.StudioDefault.BackdropArgb,
-            FontScale = _settings.FontSizePx / 28f,
-            BackdropOpacity = _settings.BackdropOpacity
+            FontScale = (_settings.FontSizePx / 28f) * fsScale,
+            BackdropOpacity = _settings.BackdropOpacity,
+            IsFullScreen = _isAppFullscreen
         };
         _overlay.RenderFrame(renderer, in frame, in theme);
     }
@@ -471,16 +474,42 @@ public partial class App : Application
         SettingsStore.Save(_settings);
         if (_settings.OverlayVisible)
         {
-            ResumeFromFullscreenPause();
+            _fullscreenPaused = false;
+            _overlay.Show();
+            _overlay.WindowState = WindowState.Normal;
+            _overlay.SetLocked(_settings.OverlayLocked);
+            if (_clock.IsPlaying || !_settings.OverlayLocked || _isAppFullscreen)
+                StartRenderLoop();
+            TickRender();
             if (_settings.HideInFullscreen && _fullscreenTimer is { IsEnabled: false }) _fullscreenTimer.Start();
         }
         else
         {
             _fullscreenTimer?.Stop();
-            _overlay.Hide();
+            _overlay.WindowState = WindowState.Minimized;
             StopRenderLoop();
         }
         _settingsWindow?.SyncVisibilityState(_settings.OverlayVisible);
+    }
+
+    private void ToggleFullscreen()
+    {
+        if (_overlay == null) return;
+        _isAppFullscreen = !_isAppFullscreen;
+        if (_isAppFullscreen && !_settings.OverlayVisible)
+        {
+            _settings.OverlayVisible = true;
+            SettingsStore.Save(_settings);
+            ResumeFromFullscreenPause();
+            _settingsWindow?.SyncVisibilityState(true);
+        }
+        _overlay.SetFullscreen(_isAppFullscreen);
+        _settingsWindow?.SyncFullscreenState(_isAppFullscreen);
+        if (_isAppFullscreen)
+            StartRenderLoop();
+        else if (!_clock.IsPlaying && _settings.OverlayLocked)
+            StopRenderLoop();
+        TickRender();
     }
 
     private void OpenSettings()
@@ -493,11 +522,13 @@ public partial class App : Application
         _settingsWindow = new SettingsWindow(_settings) { Icon = _tray?.Icon };
         _settingsWindow.UpdateActiveSource(_sourceStatus, _activeLines, _accentArgb, _isInstrumental, _loadState, _currentTrack.Title, _backdropArgb);
         _settingsWindow.SyncVisibilityState(_settings.OverlayVisible);
+        _settingsWindow.SyncFullscreenState(_isAppFullscreen);
         if (_overlay != null)
             _settingsWindow.SyncDragModeState(_settings.OverlayLocked, _overlay.HotkeyStatus);
         _settingsWindow.SettingsChanged += ApplyUpdatedSettings;
         _settingsWindow.DragModeRequested += ToggleDragMode;
         _settingsWindow.VisibilityToggleRequested += ToggleOverlayVisibility;
+        _settingsWindow.FullscreenToggleRequested += ToggleFullscreen;
         _settingsWindow.ResetPositionRequested += ResetOverlayPosition;
         _settingsWindow.ReloadLyricsRequested += () => _ = FetchLyricsForCurrentTrackAsync(bypassCache: true);
         _settingsWindow.PaletteToggleRequested += () =>

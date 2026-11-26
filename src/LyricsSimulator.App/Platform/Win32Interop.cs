@@ -23,6 +23,7 @@ internal static partial class Win32Interop
     private const int GwlExStyle = -20;
     private const nint WsExTransparent = 0x00000020;
     private const nint WsExToolWindow = 0x00000080;
+    private const nint WsExAppWindow = 0x00040000;
     private const nint WsExLayered = 0x00080000;
     private const nint WsExNoActivate = 0x08000000;
 
@@ -45,6 +46,7 @@ internal static partial class Win32Interop
     private const int DwmwaUseImmersiveDarkMode = 20;
     private const int DwmwaWindowCornerPreference = 33;
     private const int DwmwaSystemBackdropType = 38;
+    private const int DwmwcpDoNotRound = 1;
     private const int DwmwcpRound = 2;
     private const int DwmsbtNone = 1;
     private const int DwmsbtTransientWindow = 3;
@@ -127,22 +129,22 @@ internal static partial class Win32Interop
     {
         if (hwnd == 0) return;
         nint ex = GetWindowLongPtr(hwnd, GwlExStyle);
-        ex |= WsExLayered | WsExToolWindow | WsExNoActivate;
+        ex = (ex | WsExLayered | WsExAppWindow) & ~(WsExToolWindow | WsExNoActivate);
         if (clickThrough)
             ex |= WsExTransparent;
         else
-            ex &= ~(WsExTransparent | WsExNoActivate);
+            ex &= ~WsExTransparent;
 
         SetWindowLongPtr(hwnd, GwlExStyle, ex);
         SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
     }
 
-    public static void ApplyAppleFrostBackdrop(nint hwnd, bool enabled)
+    public static void ApplyAppleFrostBackdrop(nint hwnd, bool enabled, bool rounded = true)
     {
         if (hwnd == 0) return;
         int dark = 1;
         _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
-        int corner = DwmwcpRound;
+        int corner = rounded ? DwmwcpRound : DwmwcpDoNotRound;
         _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref corner, sizeof(int));
         int backdrop = enabled ? DwmsbtTransientWindow : DwmsbtNone;
         _ = DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref backdrop, sizeof(int));
