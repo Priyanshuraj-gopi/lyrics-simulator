@@ -309,6 +309,11 @@ public sealed class MediaSessionService : IMediaSessionSource
             catch (COMException) { }
             finally
             {
+                lock (_sessionLock)
+                {
+                    if (ReferenceEquals(_debounceCts, cts))
+                        _debounceCts = null;
+                }
                 cts.Dispose();
             }
         }, token);

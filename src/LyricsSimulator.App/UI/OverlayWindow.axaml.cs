@@ -280,7 +280,7 @@ public partial class OverlayWindow : Window
 
     public void ClampToVisibleScreen()
     {
-        if (_isFullscreen || _isMaximized) return;
+        if (_isFullscreen || _isMaximized || WindowState == WindowState.Minimized) return;
         var all = Screens.All;
         if (all.Count == 0) return;
 
@@ -359,7 +359,7 @@ public partial class OverlayWindow : Window
 
     private void SchedulePersistBounds()
     {
-        if (_suppressPersist || _isFullscreen || _isMaximized || !IsVisible || _hwnd == 0) return;
+        if (_suppressPersist || _isFullscreen || _isMaximized || WindowState == WindowState.Minimized || !IsVisible || _hwnd == 0) return;
         _settings.HasCustomPosition = true;
         _settings.OverlayX = Position.X;
         _settings.OverlayY = Position.Y;

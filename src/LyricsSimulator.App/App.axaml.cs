@@ -274,6 +274,8 @@ public partial class App : Application
         _fullscreenPaused = false;
         if (_shuttingDown || !_settings.OverlayVisible || _overlay == null) return;
         _overlay.Show();
+        if (_overlay.WindowState == WindowState.Minimized)
+            _overlay.WindowState = WindowState.Normal;
         _overlay.SetLocked(_settings.OverlayLocked);
         if (_clock.IsPlaying || !_settings.OverlayLocked)
             StartRenderLoop();
@@ -492,6 +494,7 @@ public partial class App : Application
         foreach (var kv in _styleMenuItems)
             kv.Value.IsChecked = string.Equals(kv.Key, _settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase);
         _overlay?.UpdateStyleSelection(_settings.ActiveStyleId);
+        _settingsWindow?.SyncExternalSettings();
 
         TickRender();
     }

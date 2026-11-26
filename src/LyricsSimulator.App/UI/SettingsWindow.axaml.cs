@@ -213,6 +213,26 @@ public partial class SettingsWindow : Window
             FullscreenBtn.Content = fullscreen ? "Exit Full Screen" : "Full Screen";
     }
 
+    public void SyncExternalSettings()
+    {
+        if (_disposed) return;
+        _loading = true;
+        try
+        {
+            AlbumPaletteCheck.IsChecked = _settings.UseAlbumPalette;
+            FullscreenHideCheck.IsChecked = _settings.HideInFullscreen;
+            NetEaseCheck.IsChecked = _settings.EnableNetEaseFallback;
+            FontScaleSlider.Value = Math.Clamp(_settings.FontSizePx / 28f, FontScaleSlider.Minimum, FontScaleSlider.Maximum);
+            OpacitySlider.Value = Math.Clamp(_settings.BackdropOpacity, OpacitySlider.Minimum, OpacitySlider.Maximum);
+            UpdateReadouts();
+        }
+        finally
+        {
+            _loading = false;
+        }
+        RenderPreview();
+    }
+
     private static string GetTagline(string id) => id switch
     {
         "fisheye" => "Convex optical lens bulge & word zoom",

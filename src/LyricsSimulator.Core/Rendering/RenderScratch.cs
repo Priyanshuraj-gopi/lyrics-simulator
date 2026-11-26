@@ -132,24 +132,24 @@ public sealed class RenderScratch : IDisposable
         int runStart = 0;
         float totalW = 0f;
 
-        // Iterate grapheme clusters so ZWJ emoji sequences and combining marks never split across fonts
-        var enumerator = StringInfo.GetTextElementEnumerator(text);
-        while (enumerator.MoveNext())
+        // Iterate grapheme clusters without allocating per-element strings so ZWJ emoji and combining marks stay intact
+        int idx = 0;
+        while (idx < text.Length)
         {
-            int elemStart = enumerator.ElementIndex;
-            string elem = enumerator.GetTextElement();
-            int cp = PickClusterRepresentativeCodepoint(elem);
+            int elemLen = Math.Max(1, StringInfo.GetNextTextElementLength(text.AsSpan(idx)));
+            int cp = PickClusterRepresentativeCodepoint(text.AsSpan(idx, elemLen));
             SKTypeface tf = ResolveTypeface(cp, primary);
 
-            if (!ReferenceEquals(tf, currentTf) && elemStart > runStart)
+            if (!ReferenceEquals(tf, currentTf) && idx > runStart)
             {
                 font.Typeface = currentTf;
-                float w = font.MeasureText(text.AsSpan(runStart, elemStart - runStart));
-                _runs.Add(new GlyphRun(runStart, elemStart - runStart, w, currentTf));
+                float w = font.MeasureText(text.AsSpan(runStart, idx - runStart));
+                _runs.Add(new GlyphRun(runStart, idx - runStart, w, currentTf));
                 totalW += w;
-                runStart = elemStart;
+                runStart = idx;
             }
             currentTf = tf;
+            idx += elemLen;
         }
 
         if (runStart < text.Length)
@@ -164,7 +164,7 @@ public sealed class RenderScratch : IDisposable
         return totalW;
     }
 
-    private static int PickClusterRepresentativeCodepoint(string element)
+    private static int PickClusterRepresentativeCodepoint(ReadOnlySpan<char> element)
     {
         int fallbackCp = 0xFFFD;
         foreach (Rune r in element.EnumerateRunes())
