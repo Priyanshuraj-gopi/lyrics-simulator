@@ -13,7 +13,7 @@ public sealed class CodestyleRenderer : ILyricRenderer
         scratch.BeginFrame(in frame, in theme);
         var rect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
         var bd = new SKColor(scratch.SmoothBackdropArgb);
-        scratch.FillPaint.Color = new SKColor(bd.Red, bd.Green, bd.Blue, (byte)Math.Clamp(theme.BackdropOpacity * 255 + 115, 140, 245));
+        scratch.FillPaint.Color = new SKColor(bd.Red, bd.Green, bd.Blue, (byte)Math.Clamp(theme.BackdropOpacity * 185 + 65, 75, 215));
         canvas.DrawRoundRect(rect, 8, 8, scratch.FillPaint);
 
         scratch.StrokePaint.Color = new SKColor(36, 39, 47, 220);

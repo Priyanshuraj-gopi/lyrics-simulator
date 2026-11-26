@@ -137,7 +137,7 @@ public static class AlbumPalette
             }
 
             ambientSource.ToHsl(out float bh, out float bs, out _);
-            var backdropTint = SKColor.FromHsl(bh, Math.Clamp(bs, 34f, 68f), 16f);
+            var backdropTint = SKColor.FromHsl(bh, Math.Clamp(bs * 1.15f, 48f, 84f), 27f);
             uint accentArgb = ClampWcagContrast(chosen, backdropTint, 4.5);
             // Also ensure accent stays WCAG-safe against dark studio backdrop
             accentArgb = ClampWcagContrast(new SKColor(accentArgb), StudioBackdrop, 4.5);

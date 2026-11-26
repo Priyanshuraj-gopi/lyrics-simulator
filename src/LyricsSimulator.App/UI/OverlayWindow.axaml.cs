@@ -2,7 +2,6 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
-using Avalonia.Media;
 using Avalonia.Threading;
 using LyricsSimulator.App.Platform;
 using LyricsSimulator.Core.Engine;
@@ -19,8 +18,6 @@ public partial class OverlayWindow : Window
     private bool _suppressPersist;
     private HotkeyRegistrationResult _hotkeys;
     private AppSettings _settings = new();
-    private uint _lastTintArgb = StyleTheme.StudioDefault.BackdropArgb;
-    private double _lastBackdropAlpha = -1;
 
     public nint Hwnd => _hwnd;
     internal HotkeyRegistrationResult HotkeyStatus => _hotkeys;
@@ -60,7 +57,6 @@ public partial class OverlayWindow : Window
         }
         UpdateOffsetText();
         UpdateStyleLabel(RendererRegistry.GetById(settings.ActiveStyleId).DisplayName);
-        SyncBackdrop(settings.BackdropOpacity, StyleTheme.StudioDefault.BackdropArgb);
     }
 
     public void UpdateStyleLabel(string displayName)
@@ -76,35 +72,8 @@ public partial class OverlayWindow : Window
         Win32Interop.ApplyOverlayStyle(_hwnd, locked);
     }
 
-    public void RenderFrame(ILyricRenderer renderer, in LyricFrame frame, in StyleTheme theme)
-    {
-        SyncBackdrop(theme.BackdropOpacity, theme.BackdropArgb);
+    public void RenderFrame(ILyricRenderer renderer, in LyricFrame frame, in StyleTheme theme) =>
         Canvas.UpdateState(renderer, in frame, in theme);
-    }
-
-    private void SyncBackdrop(float backdropOpacity, uint backdropArgb)
-    {
-        if (FrostedBackdrop == null) return;
-        bool show = backdropOpacity > 0.01f;
-        if (FrostedBackdrop.IsVisible != show)
-            FrostedBackdrop.IsVisible = show;
-        double targetAlpha = Math.Clamp(backdropOpacity * 1.15, 0.0, 1.0);
-        if (Math.Abs(_lastBackdropAlpha - targetAlpha) > 0.01)
-        {
-            _lastBackdropAlpha = targetAlpha;
-            FrostedBackdrop.Opacity = targetAlpha;
-        }
-        if (_lastTintArgb != backdropArgb && FrostedBackdrop.Material is ExperimentalAcrylicMaterial mat)
-        {
-            _lastTintArgb = backdropArgb;
-            byte r = (byte)((backdropArgb >> 16) & 0xFF);
-            byte g = (byte)((backdropArgb >> 8) & 0xFF);
-            byte b = (byte)(backdropArgb & 0xFF);
-            var tint = Color.FromRgb(r, g, b);
-            mat.TintColor = tint;
-            mat.FallbackColor = Color.FromArgb(0xB8, r, g, b);
-        }
-    }
 
     public void UpdateOffsetText()
     {

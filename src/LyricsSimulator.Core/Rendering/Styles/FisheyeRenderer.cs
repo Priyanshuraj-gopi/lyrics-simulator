@@ -89,18 +89,34 @@ public sealed class FisheyeRenderer : ILyricRenderer
         var bg = new SKColor(scratch.SmoothBackdropArgb);
         var accent = new SKColor(scratch.SmoothAccentArgb);
 
-        // Dynamic album-tinted translucent smoked glass surface
-        byte baseAlpha = (byte)Math.Clamp(backdropOpacity * 155f, 14, 175);
-        scratch.FillPaint.Color = new SKColor(bg.Red, bg.Green, bg.Blue, baseAlpha);
-        canvas.DrawRoundRect(rect, radius, radius, scratch.FillPaint);
+        // Clear translucent album-tinted glass gradient (no milky noise or hazy white band)
+        byte topAlpha = (byte)Math.Clamp(backdropOpacity * 105f, 10, 115);
+        byte botAlpha = (byte)Math.Clamp(backdropOpacity * 145f, 16, 155);
+        var topTint = new SKColor(
+            (byte)Math.Min(255, bg.Red + 12),
+            (byte)Math.Min(255, bg.Green + 12),
+            (byte)Math.Min(255, bg.Blue + 14),
+            topAlpha);
+        var botTint = new SKColor(bg.Red, bg.Green, bg.Blue, botAlpha);
 
-        // Soft ambient album-color glow bloom inside the card
+        using (var bodyGrad = SKShader.CreateLinearGradient(
+            new SKPoint(rect.Left, rect.Top),
+            new SKPoint(rect.Left, rect.Bottom),
+            [topTint, botTint],
+            SKShaderTileMode.Clamp))
+        {
+            scratch.FillPaint.Shader = bodyGrad;
+            canvas.DrawRoundRect(rect, radius, radius, scratch.FillPaint);
+            scratch.FillPaint.Shader = null;
+        }
+
+        // Clean album-color radial glow shimmer anchored gently behind top focus
         canvas.Save();
         canvas.ClipRect(rect);
-        byte auraAlpha = (byte)Math.Clamp(backdropOpacity * 62f, 6, 56);
+        byte auraAlpha = (byte)Math.Clamp(backdropOpacity * 68f, 8, 64);
         using (var auraShader = SKShader.CreateRadialGradient(
-            new SKPoint(rect.MidX, rect.Top + rect.Height * 0.25f),
-            Math.Max(rect.Width * 0.65f, 140f),
+            new SKPoint(rect.Left + rect.Width * 0.35f, rect.Top + rect.Height * 0.18f),
+            Math.Max(rect.Width * 0.62f, 150f),
             [new SKColor(accent.Red, accent.Green, accent.Blue, auraAlpha), SKColors.Transparent],
             SKShaderTileMode.Clamp))
         {
@@ -110,13 +126,20 @@ public sealed class FisheyeRenderer : ILyricRenderer
         }
         canvas.Restore();
 
-        // Crisp top specular sheen + frosted glass rim
-        scratch.FillPaint.Color = new SKColor(255, 255, 255, (byte)Math.Clamp(backdropOpacity * 24f, 4, 24));
-        canvas.DrawRoundRect(new SKRect(rect.Left + 1f, rect.Top + 1f, rect.Right - 1f, rect.Top + Math.Max(14f, rect.Height * 0.38f)), radius, radius, scratch.FillPaint);
-
-        scratch.StrokePaint.Color = new SKColor(255, 255, 255, (byte)Math.Clamp(backdropOpacity * 72f, 14, 58));
-        scratch.StrokePaint.StrokeWidth = 1f;
-        canvas.DrawRoundRect(rect, radius, radius, scratch.StrokePaint);
+        // Crisp 1px optical specular rim (top bright highlight fading into album-tinted edge)
+        byte rimTop = (byte)Math.Clamp(backdropOpacity * 130f, 24, 96);
+        byte rimBot = (byte)Math.Clamp(backdropOpacity * 60f, 10, 44);
+        using (var borderGrad = SKShader.CreateLinearGradient(
+            new SKPoint(rect.Left, rect.Top),
+            new SKPoint(rect.Left, rect.Bottom),
+            [new SKColor(255, 255, 255, rimTop), new SKColor(accent.Red, accent.Green, accent.Blue, rimBot)],
+            SKShaderTileMode.Clamp))
+        {
+            scratch.StrokePaint.Shader = borderGrad;
+            scratch.StrokePaint.StrokeWidth = 1f;
+            canvas.DrawRoundRect(rect, radius, radius, scratch.StrokePaint);
+            scratch.StrokePaint.Shader = null;
+        }
     }
 
     private static void DrawFisheyeFocalLine(
