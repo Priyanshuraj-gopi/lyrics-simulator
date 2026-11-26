@@ -24,7 +24,7 @@ public static partial class LrcParser
     [GeneratedRegex(@"\((\d+),(\d+),\d+\)([^\(]*)")]
     private static partial Regex YrcWordRegex();
 
-    public static IReadOnlyList<LyricLine> ParseLrc(string raw, double fallbackDurationMs = 0)
+    public static IReadOnlyList<LyricLine> ParseLrc(string raw, double fallbackDurationMs = 0, bool includeTranslations = false)
     {
         if (string.IsNullOrWhiteSpace(raw)) return [];
 
@@ -101,13 +101,15 @@ public static partial class LrcParser
                 continue;
             }
 
-            // Parse each simultaneous line independently first so eLRC tags stay isolated from " / "
+            // Parse each simultaneous line independently first; drop untagged secondary translation lines unless requested
             var parsedParts = new List<(string Text, List<WordSpan> Words, bool HasElrc)>(bodies.Count);
             bool anyElrc = false;
             foreach (string partBody in bodies)
             {
                 var parsed = ParseLrcBody(partBody, start, end, globalOffsetMs);
                 if (string.IsNullOrWhiteSpace(parsed.Text)) continue;
+                if (parsedParts.Count > 0 && !includeTranslations && !parsed.HasElrc)
+                    continue;
                 anyElrc |= parsed.HasElrc;
                 parsedParts.Add(parsed);
             }
@@ -115,6 +117,12 @@ public static partial class LrcParser
             if (parsedParts.Count == 0)
             {
                 result.Add(new LyricLine(start, end, string.Empty, []));
+                continue;
+            }
+
+            if (parsedParts.Count == 1)
+            {
+                result.Add(new LyricLine(start, end, parsedParts[0].Text, parsedParts[0].Words));
                 continue;
             }
 

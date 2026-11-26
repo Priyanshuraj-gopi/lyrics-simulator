@@ -26,18 +26,26 @@ public sealed class LrcAndClockTests
     }
 
     [Fact]
-    public void ParseLrc_MergesSimultaneousDuetLinesInsteadOfCollapsing()
+    public void ParseLrc_HidesSimultaneousTranslationLinesByDefault_AndMergesWhenEnabled()
     {
-        const string duet = """
-            [00:10.00]Singer A line
-            [00:10.00]Singer B translation
-            [00:15.00]Next verse
+        const string bilingual = """
+            [00:36.92] yaara, tere sadke, ishq sikha
+            [00:36.92] My beloved, I dedicate myself to you, teach me how to love
+            [00:39.19] main to aayi jag taj ke, ishq sikha
             """;
 
-        var lines = LrcParser.ParseLrc(duet);
-        Assert.Equal(2, lines.Count);
-        Assert.Equal("Singer A line / Singer B translation", lines[0].Text);
-        Assert.Equal(15000, lines[0].EndMs);
+        var hidden = LrcParser.ParseLrc(bilingual);
+        Assert.Equal(2, hidden.Count);
+        Assert.Equal("yaara, tere sadke, ishq sikha", hidden[0].Text);
+        Assert.Equal(39190, hidden[0].EndMs);
+
+        // eLRC primary line + plain translation still strips the translation cleanly
+        var elrcWithTrans = LrcParser.ParseLrc("[00:10.00]<00:10.00>Hola <00:10.50>mundo\n[00:10.00]Hello world");
+        Assert.Single(elrcWithTrans);
+        Assert.Equal("Hola mundo", elrcWithTrans[0].Text);
+
+        var merged = LrcParser.ParseLrc(bilingual, includeTranslations: true);
+        Assert.Equal("yaara, tere sadke, ishq sikha / My beloved, I dedicate myself to you, teach me how to love", merged[0].Text);
     }
 
     [Fact]
@@ -181,7 +189,7 @@ public sealed class LrcAndClockTests
     public void ParseLrc_PreservesInputOrderOnEqualTimestamps()
     {
         var input = string.Join('\n', Enumerable.Range(1, 20).Select(i => $"[00:{i % 3:00}.00]line-{i:00}"));
-        var parsed = LrcParser.ParseLrc(input);
+        var parsed = LrcParser.ParseLrc(input, includeTranslations: true);
         // Zero-second group merges distinct simultaneous bodies in deterministic input order
         Assert.StartsWith("line-03 / line-06", parsed[0].Text);
         Assert.StartsWith("line-01 / line-04", parsed[1].Text);
