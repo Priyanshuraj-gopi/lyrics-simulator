@@ -162,6 +162,26 @@ internal static partial class Win32Interop
         return false;
     }
 
+    public static bool TryGetMonitorBoundsPixels(nint hwnd, out ScreenRect monitor, out ScreenRect workArea)
+    {
+        monitor = default;
+        workArea = default;
+        if (hwnd == 0) return false;
+        nint hMon = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
+        if (hMon == 0) return false;
+        var mi = new MonitorInfo { cbSize = (uint)Marshal.SizeOf<MonitorInfo>() };
+        if (!GetMonitorInfo(hMon, ref mi)) return false;
+        monitor = mi.rcMonitor.ToScreenRect();
+        workArea = mi.rcWork.ToScreenRect();
+        return monitor.Width > 0 && monitor.Height > 0;
+    }
+
+    public static void SetWindowBoundsPixels(nint hwnd, int x, int y, int widthPx, int heightPx)
+    {
+        if (hwnd == 0 || widthPx <= 0 || heightPx <= 0) return;
+        SetWindowPos(hwnd, HwndTopMost, x, y, widthPx, heightPx, SwpNoActivate | SwpFrameChanged);
+    }
+
     public static HotkeyRegistrationResult RegisterOverlayHotkeys(nint hwnd)
     {
         if (hwnd == 0) return default;

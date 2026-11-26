@@ -1,3 +1,4 @@
+using System.Globalization;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
@@ -22,7 +23,9 @@ public partial class OverlayWindow : Window
     private bool _suppressPersist;
     private bool _syncingStyle;
     private bool _tempClickThroughReleased;
+    private bool _menuFlyoutOpen;
     private bool _isFullscreen;
+    private bool _isMaximized;
     private double _preFsW;
     private double _preFsH;
     private int _preFsX;
@@ -34,18 +37,23 @@ public partial class OverlayWindow : Window
     public nint Hwnd => _hwnd;
     internal HotkeyRegistrationResult HotkeyStatus => _hotkeys;
     public event Action<int>? OffsetNudged;
+    public event Action? OffsetResetRequested;
     public event Action? LockToggled;
     public event Action? HideRequested;
     public event Action<string>? StyleSelected;
     public event Action? FullscreenToggled;
+    public event Action<bool>? MaximizeChanged;
     public event Action? RecenterRequested;
+    public event Action? OpenSettingsRequested;
+    public event Action? ReloadLyricsRequested;
+    public event Action? SettingsAppliedFromOverlay;
+    public event Action? CloseRequested;
 
     public OverlayWindow()
     {
         InitializeComponent();
         _styleOptions = RendererRegistry.All.Select(r => new StyleOption(r.Id, r.DisplayName)).ToList();
         OverlayStyleCombo.ItemsSource = _styleOptions;
-        DragStyleCombo.ItemsSource = _styleOptions;
 
         _saveDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _saveDebounce.Tick += (_, _) =>
@@ -96,7 +104,6 @@ public partial class OverlayWindow : Window
         {
             var match = _styleOptions.FirstOrDefault(o => string.Equals(o.Id, styleId, StringComparison.OrdinalIgnoreCase)) ?? _styleOptions[0];
             if (OverlayStyleCombo != null) OverlayStyleCombo.SelectedItem = match;
-            if (DragStyleCombo != null) DragStyleCombo.SelectedItem = match;
         }
         finally
         {
@@ -109,7 +116,8 @@ public partial class OverlayWindow : Window
         _locked = locked;
         _tempClickThroughReleased = false;
         DragChrome.IsVisible = !locked;
-        if (FloatingBar != null) FloatingBar.IsVisible = locked;
+        DragHandleBadge.IsVisible = !locked;
+        ResizeGrip.IsVisible = !locked && !_isFullscreen && !_isMaximized;
         Win32Interop.ApplyOverlayStyle(_hwnd, locked);
         if (locked && IsVisible && _hwnd != 0)
             _hoverHitTimer.Start();
@@ -120,25 +128,66 @@ public partial class OverlayWindow : Window
     public void SetFullscreen(bool fullscreen)
     {
         if (_isFullscreen == fullscreen) return;
+        if (fullscreen && !_isMaximized)
+        {
+            _preFsW = Width;
+            _preFsH = Height;
+            _preFsX = Position.X;
+            _preFsY = Position.Y;
+        }
+
         _isFullscreen = fullscreen;
+        if (fullscreen) _isMaximized = false;
+
+        ApplyWindowSpanState();
+        MaximizeChanged?.Invoke(_isMaximized);
+    }
+
+    private void ToggleMaximizeFit()
+    {
+        if (_isFullscreen)
+        {
+            FullscreenToggled?.Invoke();
+            return;
+        }
+        if (!_isMaximized)
+        {
+            _preFsW = Width;
+            _preFsH = Height;
+            _preFsX = Position.X;
+            _preFsY = Position.Y;
+        }
+        _isMaximized = !_isMaximized;
+        ApplyWindowSpanState();
+        MaximizeChanged?.Invoke(_isMaximized);
+    }
+
+    private void ApplyWindowSpanState()
+    {
+        bool expanded = _isFullscreen || _isMaximized;
         _suppressPersist = true;
         try
         {
-            if (fullscreen)
+            if (expanded)
             {
-                _preFsW = Width;
-                _preFsH = Height;
-                _preFsX = Position.X;
-                _preFsY = Position.Y;
                 CanResize = false;
-
                 var scr = Screens.ScreenFromWindow(this) ?? Screens.Primary ?? (Screens.All.Count > 0 ? Screens.All[0] : null);
-                if (scr != null)
+                double scale = scr is { Scaling: > 0.1 } ? scr.Scaling : 1.0;
+
+                if (Win32Interop.TryGetMonitorBoundsPixels(_hwnd, out var mon, out var work))
                 {
-                    double scale = scr.Scaling > 0.1 ? scr.Scaling : 1.0;
-                    Position = scr.Bounds.Position;
-                    Width = scr.Bounds.Width / scale;
-                    Height = scr.Bounds.Height / scale;
+                    var target = _isFullscreen ? mon : work;
+                    Position = new PixelPoint(target.Left, target.Top);
+                    Width = target.Width / scale;
+                    Height = target.Height / scale;
+                    Win32Interop.SetWindowBoundsPixels(_hwnd, target.Left, target.Top, target.Width, target.Height);
+                }
+                else if (scr != null)
+                {
+                    var targetRect = _isFullscreen ? scr.Bounds : scr.WorkingArea;
+                    Position = targetRect.Position;
+                    Width = targetRect.Width / scale;
+                    Height = targetRect.Height / scale;
                 }
             }
             else
@@ -157,13 +206,19 @@ public partial class OverlayWindow : Window
             _suppressPersist = false;
         }
 
-        if (FullscreenBtn != null) FullscreenBtn.Content = fullscreen ? "✕ Exit" : "⛶ Full";
-        if (DragFullscreenBtn != null) DragFullscreenBtn.Content = fullscreen ? "Exit Full" : "Full Screen";
+        if (ResizeGrip != null) ResizeGrip.IsVisible = !_locked && !expanded;
+        if (MaximizeIcon != null)
+        {
+            MaximizeIcon.Data = global::Avalonia.Media.Geometry.Parse(expanded
+                ? "M 0,3 L 6,3 L 6,9 L 0,9 Z M 2,3 L 2,1 L 8,1 L 8,7 L 6,7"
+                : "M 0,1 L 8,1 L 8,9 L 0,9 Z");
+        }
+        if (DragChrome != null) DragChrome.CornerRadius = new CornerRadius(expanded ? 0 : 12);
 
         if (_hwnd != 0)
-            Win32Interop.ApplyAppleFrostBackdrop(_hwnd, _lastFrostEnabled ?? (_settings.BackdropOpacity > 0.01f), rounded: !fullscreen);
+            Win32Interop.ApplyAppleFrostBackdrop(_hwnd, _lastFrostEnabled ?? (_settings.BackdropOpacity > 0.01f), rounded: !expanded);
 
-        if (!fullscreen) ClampToVisibleScreen();
+        if (!expanded) ClampToVisibleScreen();
     }
 
     public void RenderFrame(ILyricRenderer renderer, in LyricFrame frame, in StyleTheme theme)
@@ -172,18 +227,12 @@ public partial class OverlayWindow : Window
         if (_hwnd != 0 && _lastFrostEnabled != frost)
         {
             _lastFrostEnabled = frost;
-            Win32Interop.ApplyAppleFrostBackdrop(_hwnd, frost, rounded: !_isFullscreen);
+            Win32Interop.ApplyAppleFrostBackdrop(_hwnd, frost, rounded: !(_isFullscreen || _isMaximized));
         }
         Canvas.UpdateState(renderer, in frame, in theme);
     }
 
-    public void UpdateOffsetText()
-    {
-        if (OffsetReadout != null)
-            OffsetReadout.Text = _settings.GlobalOffsetMs >= 0
-                ? $"+{_settings.GlobalOffsetMs} ms"
-                : $"{_settings.GlobalOffsetMs} ms";
-    }
+    public void UpdateOffsetText() => SyncMenuState();
 
     protected override void OnOpened(EventArgs e)
     {
@@ -196,7 +245,7 @@ public partial class OverlayWindow : Window
         }
         Win32Interop.ApplyOverlayStyle(_hwnd, _locked);
         _lastFrostEnabled = _settings.BackdropOpacity > 0.01f;
-        Win32Interop.ApplyAppleFrostBackdrop(_hwnd, _lastFrostEnabled.Value, rounded: !_isFullscreen);
+        Win32Interop.ApplyAppleFrostBackdrop(_hwnd, _lastFrostEnabled.Value, rounded: !(_isFullscreen || _isMaximized));
         if (_locked && IsVisible) _hoverHitTimer.Start();
         ClampToVisibleScreen();
     }
@@ -204,7 +253,12 @@ public partial class OverlayWindow : Window
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
-        if (_isFullscreen && e.Key is Key.Escape or Key.F11)
+        if (e.Key == Key.Escape && _isFullscreen)
+        {
+            e.Handled = true;
+            FullscreenToggled?.Invoke();
+        }
+        else if (e.Key == Key.F11)
         {
             e.Handled = true;
             FullscreenToggled?.Invoke();
@@ -226,7 +280,7 @@ public partial class OverlayWindow : Window
 
     public void ClampToVisibleScreen()
     {
-        if (_isFullscreen) return;
+        if (_isFullscreen || _isMaximized) return;
         var all = Screens.All;
         if (all.Count == 0) return;
 
@@ -290,13 +344,13 @@ public partial class OverlayWindow : Window
 
     private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!_locked && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        if (!_locked && !_isFullscreen && !_isMaximized && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
             BeginMoveDrag(e);
     }
 
     private void OnResizePointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!_locked && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        if (!_locked && !_isFullscreen && !_isMaximized && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
         {
             e.Handled = true;
             BeginResizeDrag(WindowEdge.SouthEast, e);
@@ -305,7 +359,7 @@ public partial class OverlayWindow : Window
 
     private void SchedulePersistBounds()
     {
-        if (_suppressPersist || _isFullscreen || !IsVisible || _hwnd == 0) return;
+        if (_suppressPersist || _isFullscreen || _isMaximized || !IsVisible || _hwnd == 0) return;
         _settings.HasCustomPosition = true;
         _settings.OverlayX = Position.X;
         _settings.OverlayY = Position.Y;
@@ -318,7 +372,7 @@ public partial class OverlayWindow : Window
     private void UpdateHoverClickThrough()
     {
         if (!_locked || _hwnd == 0 || !IsVisible) return;
-        bool shouldAccept = OverlayStyleCombo.IsDropDownOpen || IsCursorOverFloatingBar();
+        bool shouldAccept = OverlayStyleCombo.IsDropDownOpen || _menuFlyoutOpen || IsCursorOverTopControls();
         if (shouldAccept != _tempClickThroughReleased)
         {
             _tempClickThroughReleased = shouldAccept;
@@ -326,15 +380,41 @@ public partial class OverlayWindow : Window
         }
     }
 
-    private bool IsCursorOverFloatingBar()
+    private bool IsCursorOverTopControls()
     {
-        if (FloatingBar == null || !FloatingBar.IsVisible || FloatingBar.Bounds.Width <= 1)
+        if (TopControlsBar == null || !TopControlsBar.IsVisible || TopControlsBar.Bounds.Width <= 1)
             return false;
         if (!Win32Interop.TryGetCursorPos(out int cx, out int cy))
             return false;
-        var tl = FloatingBar.PointToScreen(new Point(0, 0));
-        var br = FloatingBar.PointToScreen(new Point(FloatingBar.Bounds.Width, FloatingBar.Bounds.Height));
+        var tl = TopControlsBar.PointToScreen(new Point(0, 0));
+        var br = TopControlsBar.PointToScreen(new Point(TopControlsBar.Bounds.Width, TopControlsBar.Bounds.Height));
         return cx >= tl.X - 4 && cx <= br.X + 4 && cy >= tl.Y - 4 && cy <= br.Y + 4;
+    }
+
+    private void SyncMenuState()
+    {
+        if (MenuSyncResetItem == null) return;
+        string offsetStr = _settings.GlobalOffsetMs >= 0 ? $"+{_settings.GlobalOffsetMs} ms" : $"{_settings.GlobalOffsetMs} ms";
+        MenuSyncResetItem.Header = $"Reset Sync ({offsetStr})";
+        MenuAlbumThemeItem.Header = $"{(_settings.UseAlbumPalette ? "✓ " : "   ")}Album Art Theme";
+        MenuFsPauseItem.Header = $"{(_settings.HideInFullscreen ? "✓ " : "   ")}Pause in Fullscreen Apps";
+        MenuNetEaseItem.Header = $"{(_settings.EnableNetEaseFallback ? "✓ " : "   ")}NetEase .yrc Fallback";
+        MenuDragModeItem.Header = _locked ? "Unlock & Drag (Ctrl+Alt+L)" : "Lock Overlay (Ctrl+Alt+L)";
+        MenuFullscreenItem.Header = $"{(_isFullscreen ? "✓ " : "   ")}Full Screen (F11 / Esc)";
+        MenuMaximizeItem.Header = _isMaximized ? "Restore Window Size" : "Fit Screen (Maximize)";
+    }
+
+    private void OnMenuFlyoutOpened(object? sender, EventArgs e)
+    {
+        _menuFlyoutOpen = true;
+        SyncMenuState();
+        UpdateHoverClickThrough();
+    }
+
+    private void OnMenuFlyoutClosed(object? sender, EventArgs e)
+    {
+        _menuFlyoutOpen = false;
+        UpdateHoverClickThrough();
     }
 
     private void OnOverlayStyleSelectionChanged(object? sender, SelectionChangedEventArgs e)
@@ -349,7 +429,58 @@ public partial class OverlayWindow : Window
 
     private void OnOverlayStyleDropDownClosed(object? sender, EventArgs e) => UpdateHoverClickThrough();
 
+    private void OnMenuSelectBackdrop(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: not null } item && double.TryParse(item.Tag.ToString(), CultureInfo.InvariantCulture, out double op))
+        {
+            _settings.BackdropOpacity = (float)Math.Clamp(op, 0.0, 0.85);
+            SettingsStore.Save(_settings);
+            SettingsAppliedFromOverlay?.Invoke();
+        }
+    }
+
+    private void OnMenuSelectFontScale(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: not null } item && double.TryParse(item.Tag.ToString(), CultureInfo.InvariantCulture, out double scale))
+        {
+            _settings.FontSizePx = (float)Math.Clamp(scale * 28.0, 18.0, 48.0);
+            SettingsStore.Save(_settings);
+            SettingsAppliedFromOverlay?.Invoke();
+        }
+    }
+
+    private void OnMenuToggleAlbumTheme(object? sender, RoutedEventArgs e)
+    {
+        _settings.UseAlbumPalette = !_settings.UseAlbumPalette;
+        SettingsStore.Save(_settings);
+        SettingsAppliedFromOverlay?.Invoke();
+    }
+
+    private void OnMenuToggleFullscreenPause(object? sender, RoutedEventArgs e)
+    {
+        _settings.HideInFullscreen = !_settings.HideInFullscreen;
+        SettingsStore.Save(_settings);
+        SettingsAppliedFromOverlay?.Invoke();
+    }
+
+    private void OnMenuToggleNetEase(object? sender, RoutedEventArgs e)
+    {
+        _settings.EnableNetEaseFallback = !_settings.EnableNetEaseFallback;
+        SettingsStore.Save(_settings);
+        SettingsAppliedFromOverlay?.Invoke();
+    }
+
+    private void OnMenuOpenSettings(object? sender, RoutedEventArgs e) => OpenSettingsRequested?.Invoke();
+    private void OnMenuOpenCache(object? sender, RoutedEventArgs e)
+    {
+        Directory.CreateDirectory(SettingsStore.CacheDir);
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", SettingsStore.CacheDir) { UseShellExecute = true });
+    }
+    private void OnMenuResetSync(object? sender, RoutedEventArgs e) => OffsetResetRequested?.Invoke();
+    private void OnReloadLyrics(object? sender, RoutedEventArgs e) => ReloadLyricsRequested?.Invoke();
     private void OnToggleFullscreen(object? sender, RoutedEventArgs e) => FullscreenToggled?.Invoke();
+    private void OnToggleMaximize(object? sender, RoutedEventArgs e) => ToggleMaximizeFit();
+    private void OnCloseClicked(object? sender, RoutedEventArgs e) => CloseRequested?.Invoke();
     private void OnNudgeEarlier(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(-50);
     private void OnNudgeLater(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(50);
     private void OnLockClicked(object? sender, RoutedEventArgs e) => LockToggled?.Invoke();

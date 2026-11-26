@@ -82,8 +82,35 @@ public partial class SettingsWindow : Window
                 SchedulePreviewFrame();
             }
         };
-        Opened += (_, _) => { RenderPreview(); SchedulePreviewFrame(); };
+        Opened += (_, _) =>
+        {
+            ClampSettingsWindowToScreen();
+            RenderPreview();
+            SchedulePreviewFrame();
+        };
         Closed += (_, _) => _disposed = true;
+    }
+
+    private void ClampSettingsWindowToScreen()
+    {
+        var scr = Screens.ScreenFromWindow(this) ?? Screens.Primary ?? (Screens.All.Count > 0 ? Screens.All[0] : null);
+        if (scr == null) return;
+        double scale = scr.Scaling > 0.1 ? scr.Scaling : 1.0;
+        double maxW = scr.WorkingArea.Width / scale - 24;
+        double maxH = scr.WorkingArea.Height / scale - 24;
+        if (maxW >= 480 && Width > maxW)
+        {
+            MinWidth = Math.Min(MinWidth, maxW);
+            Width = maxW;
+        }
+        if (maxH >= 360 && Height > maxH)
+        {
+            MinHeight = Math.Min(MinHeight, maxH);
+            Height = maxH;
+        }
+        int x = (int)Math.Clamp(Position.X, scr.WorkingArea.X, scr.WorkingArea.Right - Width * scale);
+        int y = (int)Math.Clamp(Position.Y, scr.WorkingArea.Y, scr.WorkingArea.Bottom - Height * scale);
+        Position = new PixelPoint(x, y);
     }
 
     private void SchedulePreviewFrame()

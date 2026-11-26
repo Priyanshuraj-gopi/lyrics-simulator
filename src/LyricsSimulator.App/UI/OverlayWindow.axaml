@@ -18,123 +18,189 @@
   <Grid>
     <ui:LyricCanvasControl x:Name="Canvas" Margin="-8" />
 
-    <!-- Always-visible compact Apple frosted style dropdown + fullscreen pill -->
-    <StackPanel x:Name="FloatingBar"
-                Orientation="Horizontal"
-                Spacing="6"
-                HorizontalAlignment="Right"
-                VerticalAlignment="Top"
-                Margin="0,12,14,0">
-      <ComboBox x:Name="OverlayStyleCombo"
-                Padding="9,3"
-                MinHeight="24"
+    <!-- Drag / Resize outline chrome when unlocked -->
+    <Border x:Name="DragChrome"
+            IsVisible="False"
+            IsHitTestVisible="False"
+            BorderBrush="#E5A93C"
+            BorderThickness="1"
+            CornerRadius="12" />
+
+    <!-- Unified Clean Top Bar: Drag indicator (when unlocked) + Style Dropdown + Categorized Menu + Window Controls -->
+    <Grid VerticalAlignment="Top" Height="36" Margin="10,6,10,0">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="Auto" />
+        <ColumnDefinition Width="*" />
+        <ColumnDefinition Width="Auto" />
+      </Grid.ColumnDefinitions>
+
+      <Border x:Name="DragHandleBadge"
+              Grid.Column="0"
+              IsVisible="False"
+              Background="#70141720"
+              BorderBrush="#4CE5A93C"
+              BorderThickness="1"
+              CornerRadius="10"
+              Padding="9,3"
+              VerticalAlignment="Center">
+        <StackPanel Orientation="Horizontal" Spacing="6">
+          <TextBlock Text="⋮⋮" Foreground="#E5A93C" FontSize="11" FontWeight="Bold" VerticalAlignment="Center" />
+          <TextBlock Text="DRAG" Foreground="#E5E7EB" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.1" VerticalAlignment="Center" />
+        </StackPanel>
+      </Border>
+
+      <StackPanel x:Name="TopControlsBar"
+                  Grid.Column="2"
+                  Orientation="Horizontal"
+                  Spacing="6"
+                  VerticalAlignment="Center"
+                  HorizontalAlignment="Right">
+        <ComboBox x:Name="OverlayStyleCombo"
+                  Padding="9,3"
+                  MinHeight="26"
+                  FontSize="11"
+                  FontWeight="SemiBold"
+                  Foreground="#F3F4F6"
+                  Background="#5E141822"
+                  BorderBrush="#45FFFFFF"
+                  BorderThickness="1"
+                  CornerRadius="10"
+                  DropDownClosed="OnOverlayStyleDropDownClosed"
+                  SelectionChanged="OnOverlayStyleSelectionChanged"
+                  ToolTip.Tip="Switch lyric visual style">
+          <ComboBox.ItemTemplate>
+            <DataTemplate x:DataType="ui:StyleOption">
+              <TextBlock Text="{Binding DisplayName}" FontSize="11.5" FontWeight="SemiBold" Foreground="#F3F4F6" />
+            </DataTemplate>
+          </ComboBox.ItemTemplate>
+        </ComboBox>
+
+        <Button x:Name="MenuBtn"
+                Padding="10,3"
+                MinHeight="26"
                 FontSize="11"
                 FontWeight="SemiBold"
                 Foreground="#F3F4F6"
-                Background="#52161A24"
-                BorderBrush="#4CFFFFFF"
+                Background="#5E141822"
+                BorderBrush="#45FFFFFF"
                 BorderThickness="1"
-                CornerRadius="12"
-                DropDownClosed="OnOverlayStyleDropDownClosed"
-                SelectionChanged="OnOverlayStyleSelectionChanged"
-                ToolTip.Tip="Switch lyric visual style">
-        <ComboBox.ItemTemplate>
-          <DataTemplate x:DataType="ui:StyleOption">
-            <TextBlock Text="{Binding DisplayName}" FontSize="11.5" FontWeight="SemiBold" Foreground="#F3F4F6" />
-          </DataTemplate>
-        </ComboBox.ItemTemplate>
-      </ComboBox>
-      <Button x:Name="FullscreenBtn"
-              Content="⛶ Full"
-              Click="OnToggleFullscreen"
-              Padding="9,3"
-              MinHeight="24"
-              FontSize="11"
-              FontWeight="SemiBold"
-              Foreground="#F3F4F6"
-              Background="#52161A24"
-              BorderBrush="#4CFFFFFF"
-              BorderThickness="1"
-              CornerRadius="12"
-              ToolTip.Tip="Toggle Full Screen (Esc / F11 to exit)" />
-    </StackPanel>
+                CornerRadius="10"
+                ToolTip.Tip="Categorized Settings &amp; Actions">
+          <StackPanel Orientation="Horizontal" Spacing="5">
+            <TextBlock Text="Menu" VerticalAlignment="Center" />
+            <TextBlock Text="▾" FontSize="9.5" Foreground="#9CA3AF" VerticalAlignment="Center" />
+          </StackPanel>
+          <Button.Flyout>
+            <MenuFlyout Placement="BottomEdgeAlignedRight"
+                        Opened="OnMenuFlyoutOpened"
+                        Closed="OnMenuFlyoutClosed">
+              <!-- Category 1: Playback & Sync -->
+              <MenuItem Header="PLAYBACK &amp; SYNC" IsEnabled="False" FontWeight="SemiBold" />
+              <MenuItem Header="Sync -50 ms (Earlier)" Click="OnNudgeEarlier" />
+              <MenuItem Header="Sync +50 ms (Later)" Click="OnNudgeLater" />
+              <MenuItem x:Name="MenuSyncResetItem" Header="Reset Sync (+0 ms)" Click="OnMenuResetSync" />
+              <MenuItem Header="Reload Current Lyrics" Click="OnReloadLyrics" />
+              <Separator />
 
-    <!-- Drag / Calibrate chrome: visible ONLY when unlocked (Ctrl+Alt+L) -->
-    <Border x:Name="DragChrome"
+              <!-- Category 2: Appearance -->
+              <MenuItem Header="APPEARANCE" IsEnabled="False" FontWeight="SemiBold" />
+              <MenuItem x:Name="MenuBackdropRoot" Header="Backdrop Opacity">
+                <MenuItem Header="Clear (0%)" Tag="0.00" Click="OnMenuSelectBackdrop" />
+                <MenuItem Header="Subtle (28%)" Tag="0.28" Click="OnMenuSelectBackdrop" />
+                <MenuItem Header="Frosted (55%)" Tag="0.55" Click="OnMenuSelectBackdrop" />
+                <MenuItem Header="Deep (80%)" Tag="0.80" Click="OnMenuSelectBackdrop" />
+              </MenuItem>
+              <MenuItem x:Name="MenuFontRoot" Header="Font Size">
+                <MenuItem Header="Compact (0.85x)" Tag="0.85" Click="OnMenuSelectFontScale" />
+                <MenuItem Header="Default (1.00x)" Tag="1.00" Click="OnMenuSelectFontScale" />
+                <MenuItem Header="Large (1.25x)" Tag="1.25" Click="OnMenuSelectFontScale" />
+                <MenuItem Header="Hero (1.50x)" Tag="1.50" Click="OnMenuSelectFontScale" />
+              </MenuItem>
+              <MenuItem x:Name="MenuAlbumThemeItem" Header="Album Art Theme" Click="OnMenuToggleAlbumTheme" />
+              <MenuItem x:Name="MenuFsPauseItem" Header="Pause in Fullscreen Apps" Click="OnMenuToggleFullscreenPause" />
+              <MenuItem x:Name="MenuNetEaseItem" Header="NetEase .yrc Fallback" Click="OnMenuToggleNetEase" />
+              <Separator />
+
+              <!-- Category 3: Window & Screen -->
+              <MenuItem Header="WINDOW &amp; SCREEN" IsEnabled="False" FontWeight="SemiBold" />
+              <MenuItem x:Name="MenuDragModeItem" Header="Lock / Unlock Drag (Ctrl+Alt+L)" Click="OnLockClicked" />
+              <MenuItem x:Name="MenuFullscreenItem" Header="Full Screen (F11 / Esc)" Click="OnToggleFullscreen" />
+              <MenuItem x:Name="MenuMaximizeItem" Header="Fit to Screen / Restore" Click="OnToggleMaximize" />
+              <MenuItem Header="Center on Primary Screen" Click="OnRecenter" />
+              <MenuItem Header="Minimize to Taskbar (Ctrl+Alt+H)" Click="OnHideClicked" />
+              <Separator />
+
+              <!-- Category 4: System -->
+              <MenuItem Header="SYSTEM" IsEnabled="False" FontWeight="SemiBold" />
+              <MenuItem Header="Open Studio Settings..." Click="OnMenuOpenSettings" />
+              <MenuItem Header="Open Lyrics Cache Folder" Click="OnMenuOpenCache" />
+              <MenuItem Header="Quit Lyrics Simulator" Click="OnCloseClicked" />
+            </MenuFlyout>
+          </Button.Flyout>
+        </Button>
+
+        <!-- Clean Caption Buttons: Minimize, Maximize/Restore, Close -->
+        <Border Background="#5E141822"
+                BorderBrush="#45FFFFFF"
+                BorderThickness="1"
+                CornerRadius="10"
+                Padding="2,0">
+          <StackPanel Orientation="Horizontal" Spacing="0">
+            <Button x:Name="MinimizeBtn"
+                    Click="OnHideClicked"
+                    Width="28"
+                    Height="24"
+                    Padding="0"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    CornerRadius="8"
+                    ToolTip.Tip="Minimize to Taskbar">
+              <Path Data="M 0,4 L 9,4" Stroke="#E5E7EB" StrokeThickness="1.35" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="MaximizeBtn"
+                    Click="OnToggleMaximize"
+                    Width="28"
+                    Height="24"
+                    Padding="0"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    CornerRadius="8"
+                    ToolTip.Tip="Fit Screen / Restore">
+              <Path x:Name="MaximizeIcon" Data="M 0,1 L 8,1 L 8,9 L 0,9 Z" Stroke="#E5E7EB" StrokeThickness="1.25" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+            <Button x:Name="CloseBtn"
+                    Click="OnCloseClicked"
+                    Width="28"
+                    Height="24"
+                    Padding="0"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    CornerRadius="8"
+                    ToolTip.Tip="Close">
+              <Path Data="M 0,0 L 8,8 M 8,0 L 0,8" Stroke="#F3F4F6" StrokeThickness="1.35" HorizontalAlignment="Center" VerticalAlignment="Center" />
+            </Button>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </Grid>
+
+    <!-- Bottom-right resize grip when unlocked & unmaximized -->
+    <Border x:Name="ResizeGrip"
             IsVisible="False"
-            BorderBrush="#E5A93C"
-            BorderThickness="1"
-            CornerRadius="12">
-      <Grid>
-        <Border VerticalAlignment="Top"
-                Background="#EB101114"
-                BorderBrush="#2A2E39"
-                BorderThickness="0,0,0,1"
-                Padding="10,6"
-                CornerRadius="12,12,0,0">
-          <Grid ColumnDefinitions="Auto,*,Auto,Auto">
-            <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-              <TextBlock Text="⋮⋮" Foreground="#E5A93C" FontSize="12" FontWeight="Bold" VerticalAlignment="Center" />
-              <TextBlock Text="DRAG" Foreground="#D1D5DB" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.2" VerticalAlignment="Center" />
-              <ComboBox x:Name="DragStyleCombo"
-                        Padding="8,2"
-                        MinHeight="22"
-                        FontSize="10.5"
-                        Background="#1A1D24"
-                        Foreground="#E5A93C"
-                        BorderBrush="#2E3340"
-                        BorderThickness="1"
-                        CornerRadius="6"
-                        SelectionChanged="OnOverlayStyleSelectionChanged"
-                        ToolTip.Tip="Choose visual style">
-                <ComboBox.ItemTemplate>
-                  <DataTemplate x:DataType="ui:StyleOption">
-                    <TextBlock Text="{Binding DisplayName}" FontSize="11" Foreground="#F3F4F6" />
-                  </DataTemplate>
-                </ComboBox.ItemTemplate>
-              </ComboBox>
-              <Button Content="Center"
-                      Click="OnRecenter"
-                      Padding="7,2"
-                      FontSize="10"
-                      Background="#1A1D24"
-                      Foreground="#9CA3AF"
-                      BorderBrush="#2A2E39"
-                      BorderThickness="1"
-                      CornerRadius="6"
-                      ToolTip.Tip="Snap to primary center" />
-            </StackPanel>
-            <Border Grid.Column="1" />
-            <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="4" Margin="0,0,10,0" VerticalAlignment="Center">
-              <Button Content="-50ms" Click="OnNudgeEarlier" Padding="7,2" FontSize="10" Background="#1A1D24" Foreground="#F3F4F6" BorderBrush="#2A2E39" BorderThickness="1" CornerRadius="6" />
-              <TextBlock x:Name="OffsetReadout" Text="+0 ms" Foreground="#E5A93C" FontSize="11" FontFamily="Consolas" VerticalAlignment="Center" MinWidth="48" TextAlignment="Center" />
-              <Button Content="+50ms" Click="OnNudgeLater" Padding="7,2" FontSize="10" Background="#1A1D24" Foreground="#F3F4F6" BorderBrush="#2A2E39" BorderThickness="1" CornerRadius="6" />
-            </StackPanel>
-            <StackPanel Grid.Column="3" Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-              <Button x:Name="DragFullscreenBtn" Content="Full Screen" Click="OnToggleFullscreen" Padding="8,2" FontSize="10" Background="#1A1D24" Foreground="#F3F4F6" BorderBrush="#2A2E39" BorderThickness="1" CornerRadius="6" />
-              <Button Content="LOCK" Click="OnLockClicked" Padding="10,2" FontSize="10" FontWeight="SemiBold" Background="#E5A93C" Foreground="#101114" CornerRadius="6" />
-              <Button Content="HIDE" Click="OnHideClicked" Padding="8,2" FontSize="10" Background="#1A1D24" Foreground="#9CA3AF" BorderBrush="#2A2E39" BorderThickness="1" CornerRadius="6" />
-            </StackPanel>
-          </Grid>
-        </Border>
-
-        <!-- Bottom-right resize grip -->
-        <Border HorizontalAlignment="Right"
-                VerticalAlignment="Bottom"
-                Width="22"
-                Height="22"
-                Background="Transparent"
-                Cursor="BottomRightCorner"
-                PointerPressed="OnResizePointerPressed"
-                ToolTip.Tip="Drag to resize overlay">
-          <Path Data="M 5,16 L 16,5 M 10,16 L 16,10"
-                Stroke="#E5A93C"
-                StrokeThickness="1.75"
-                HorizontalAlignment="Right"
-                VerticalAlignment="Bottom"
-                Margin="0,0,5,5" />
-        </Border>
-      </Grid>
+            HorizontalAlignment="Right"
+            VerticalAlignment="Bottom"
+            Width="22"
+            Height="22"
+            Background="Transparent"
+            Cursor="BottomRightCorner"
+            PointerPressed="OnResizePointerPressed"
+            ToolTip.Tip="Drag to resize overlay">
+      <Path Data="M 5,16 L 16,5 M 10,16 L 16,10"
+            Stroke="#E5A93C"
+            StrokeThickness="1.75"
+            HorizontalAlignment="Right"
+            VerticalAlignment="Bottom"
+            Margin="0,0,5,5" />
     </Border>
   </Grid>
 </Window>

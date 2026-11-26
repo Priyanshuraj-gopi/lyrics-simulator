@@ -34,6 +34,7 @@ public partial class App : Application
     private readonly FetchCoordinator _fetchCoordinator = new();
     private bool _fullscreenPaused;
     private bool _isAppFullscreen;
+    private bool _isAppMaximized;
     private bool _shuttingDown;
     private IClassicDesktopStyleApplicationLifetime? _desktop;
 
@@ -62,11 +63,53 @@ public partial class App : Application
             _overlay.HideRequested += ToggleOverlayVisibility;
             _overlay.StyleSelected += SelectStyle;
             _overlay.FullscreenToggled += ToggleFullscreen;
+            _overlay.MaximizeChanged += maximized =>
+            {
+                _isAppMaximized = maximized;
+                TickRender();
+            };
             _overlay.RecenterRequested += ResetOverlayPosition;
+            _overlay.OpenSettingsRequested += OpenSettings;
+            _overlay.ReloadLyricsRequested += () => _ = FetchLyricsForCurrentTrackAsync(bypassCache: true);
+            _overlay.SettingsAppliedFromOverlay += () =>
+            {
+                if (_settings.UseAlbumPalette && _currentTrack.ThumbnailBytes is { Length: > 0 } thumb)
+                    _ = ExtractPaletteAsync(_currentTrack.NormalizedKey, thumb);
+                ApplyUpdatedSettings();
+            };
+            _overlay.CloseRequested += () => _desktop?.Shutdown();
+            _overlay.PropertyChanged += (_, args) =>
+            {
+                if (_shuttingDown || args.Property != Window.WindowStateProperty) return;
+                bool visibleNow = _overlay.WindowState != WindowState.Minimized;
+                if (_settings.OverlayVisible != visibleNow)
+                {
+                    _settings.OverlayVisible = visibleNow;
+                    SettingsStore.Save(_settings);
+                    _settingsWindow?.SyncVisibilityState(visibleNow);
+                    if (visibleNow)
+                    {
+                        if (_clock.IsPlaying || !_settings.OverlayLocked || _isAppFullscreen) StartRenderLoop();
+                        TickRender();
+                    }
+                    else
+                    {
+                        StopRenderLoop();
+                    }
+                }
+            };
             _overlay.Closed += (_, _) => { if (!_shuttingDown) _desktop?.Shutdown(); };
             _overlay.OffsetNudged += delta =>
             {
                 _settings.GlobalOffsetMs += delta;
+                SettingsStore.Save(_settings);
+                _overlay.UpdateOffsetText();
+                _settingsWindow?.SyncOffsetReadout();
+                TickRender();
+            };
+            _overlay.OffsetResetRequested += () =>
+            {
+                _settings.GlobalOffsetMs = 0;
                 SettingsStore.Save(_settings);
                 _overlay.UpdateOffsetText();
                 _settingsWindow?.SyncOffsetReadout();
@@ -416,7 +459,7 @@ public partial class App : Application
         };
 
         var renderer = RendererRegistry.GetById(_settings.ActiveStyleId);
-        float fsScale = _isAppFullscreen ? (float)Math.Clamp(_overlay.Height / 340.0, 1.35, 2.35) : 1.0f;
+        float fsScale = (_isAppFullscreen || _isAppMaximized) ? (float)Math.Clamp(_overlay.Height / 340.0, 1.25, 2.35) : 1.0f;
         var theme = StyleTheme.StudioDefault with
         {
             AccentArgb = _settings.UseAlbumPalette ? _accentArgb : StyleTheme.StudioDefault.AccentArgb,
