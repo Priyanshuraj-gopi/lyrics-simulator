@@ -10,29 +10,36 @@ public sealed class FisheyeRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
-        if (theme.BackdropOpacity > 0.01f)
-        {
-            scratch.FillPaint.Color = new SKColor(16, 17, 20, (byte)(theme.BackdropOpacity * 210));
-            canvas.DrawRoundRect(new SKRect(8, 8, size.Width - 8, size.Height - 8), 12, 12, scratch.FillPaint);
-        }
+        DrawCardSurface(canvas, size, theme.BackdropOpacity, 14f, scratch);
 
         if (ShouldDrawIntroOrEmpty(in frame, canvas, size, in theme, scratch))
             return;
 
+        if (size.Height >= 185f && !string.IsNullOrWhiteSpace(frame.TrackTitle))
+        {
+            string meta = string.IsNullOrWhiteSpace(frame.Artist) ? frame.TrackTitle : $"{frame.Artist} — {frame.TrackTitle}";
+            scratch.DisplayFont.Size = FitFontSize(meta, 11f * theme.FontScale, Math.Max(80f, size.Width - 64f), scratch.DisplayFont, scratch);
+            scratch.FillPaint.Color = WithAlpha(new SKColor(theme.TextMutedArgb), 0.62f);
+            scratch.DrawTextWithFallback(canvas, meta, size.Width * 0.5f, 24f, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, theme.BackdropOpacity < 0.35f);
+        }
+
         int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
-        float centerY = size.Height * 0.5f;
+        float centerY = size.Height >= 185f ? size.Height * 0.54f : size.Height * 0.5f;
         float baseSize = 26f * theme.FontScale;
-        float lineSpacing = baseSize * 1.65f;
+        float lineSpacing = baseSize * 1.62f;
         float maxW = Math.Max(80f, size.Width - 48f);
         bool outline = theme.BackdropOpacity < 0.50f;
+        var clipRect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
 
+        canvas.Save();
+        canvas.ClipRect(clipRect);
         for (int offset = -1; offset <= 1; offset++)
         {
             int idx = active + offset;
             if (idx < 0 || idx >= frame.Lines.Count) continue;
 
-            float scale = offset == 0 ? 1.18f : 0.78f;
-            float alpha = offset == 0 ? 1.0f : 0.42f;
+            float scale = offset == 0 ? 1.20f : 0.76f;
+            float alpha = offset == 0 ? 1.0f : 0.44f;
             float y = centerY + offset * lineSpacing;
 
             var line = frame.Lines[idx];
@@ -48,18 +55,44 @@ public sealed class FisheyeRenderer : ILyricRenderer
 
             DrawWordSweepLine(canvas, size.Width * 0.5f, y + targetSize * 0.35f, maxW, line, frame.ActiveWordIndex, frame.ActiveWordProgress, theme, scratch);
         }
+        canvas.Restore();
+    }
+
+    internal static void DrawCardSurface(SKCanvas canvas, SKSize size, float backdropOpacity, float radius, RenderScratch scratch)
+    {
+        if (backdropOpacity <= 0.01f) return;
+        var rect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
+        scratch.FillPaint.Color = new SKColor(15, 16, 20, (byte)Math.Clamp(backdropOpacity * 225f, 0, 240));
+        canvas.DrawRoundRect(rect, radius, radius, scratch.FillPaint);
+
+        scratch.StrokePaint.Color = new SKColor(255, 255, 255, (byte)Math.Clamp(backdropOpacity * 48f, 8, 38));
+        scratch.StrokePaint.StrokeWidth = 1f;
+        canvas.DrawRoundRect(rect, radius, radius, scratch.StrokePaint);
+    }
+
+    public static float EaseOutCubic(float t)
+    {
+        float inv = 1f - Math.Clamp(t, 0f, 1f);
+        return 1f - inv * inv * inv;
     }
 
     internal static bool ShouldDrawIntroOrEmpty(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
-        if (frame.IsInstrumental)
+        if (frame.IsInstrumental || frame.LoadState == LyricsLoadState.Instrumental)
         {
             DrawCenteredMessage(canvas, size, "Instrumental", theme, scratch);
             return true;
         }
         if (frame.Lines.Count == 0)
         {
-            DrawCenteredMessage(canvas, size, string.IsNullOrEmpty(frame.TrackTitle) ? "Waiting for playback" : $"{frame.TrackTitle} — Searching lyrics...", theme, scratch);
+            string message = frame.LoadState switch
+            {
+                LyricsLoadState.Searching when !string.IsNullOrEmpty(frame.TrackTitle) => $"{frame.TrackTitle} — Searching lyrics...",
+                LyricsLoadState.NotFound when !string.IsNullOrEmpty(frame.TrackTitle) => $"{frame.TrackTitle} — No lyrics found",
+                LyricsLoadState.Failed when !string.IsNullOrEmpty(frame.TrackTitle) => $"{frame.TrackTitle} — Lyrics unavailable",
+                _ => "Waiting for playback"
+            };
+            DrawCenteredMessage(canvas, size, message, theme, scratch);
             return true;
         }
         if (frame.ActiveLineIndex < 0)
@@ -129,15 +162,17 @@ public sealed class FisheyeRenderer : ILyricRenderer
             }
             else if (i == activeWordIdx)
             {
+                float eased = EaseOutCubic(activeProgress);
+                float liftY = baselineY - 1.5f * MathF.Sin(eased * MathF.PI);
                 scratch.FillPaint.Color = muted;
-                scratch.DrawTextWithFallback(canvas, wordSpan.Text, x, baselineY, SKTextAlign.Left, scratch.DisplayFont, scratch.FillPaint, outline);
+                scratch.DrawTextWithFallback(canvas, wordSpan.Text, x, liftY, SKTextAlign.Left, scratch.DisplayFont, scratch.FillPaint, outline);
 
                 canvas.Save();
-                canvas.ClipRect(new SKRect(x, baselineY - scratch.DisplayFont.Size * 1.25f, x + w * activeProgress, baselineY + scratch.DisplayFont.Size * 0.45f));
-                scratch.GlowPaint.Color = WithAlpha(accent, 0.45f);
-                scratch.DrawTextWithFallback(canvas, wordSpan.Text, x, baselineY, SKTextAlign.Left, scratch.DisplayFont, scratch.GlowPaint);
+                canvas.ClipRect(new SKRect(x, liftY - scratch.DisplayFont.Size * 1.25f, x + w * eased, liftY + scratch.DisplayFont.Size * 0.45f));
+                scratch.GlowPaint.Color = WithAlpha(accent, 0.52f);
+                scratch.DrawTextWithFallback(canvas, wordSpan.Text, x, liftY, SKTextAlign.Left, scratch.DisplayFont, scratch.GlowPaint);
                 scratch.FillPaint.Color = accent;
-                scratch.DrawTextWithFallback(canvas, wordSpan.Text, x, baselineY, SKTextAlign.Left, scratch.DisplayFont, scratch.FillPaint, outline);
+                scratch.DrawTextWithFallback(canvas, wordSpan.Text, x, liftY, SKTextAlign.Left, scratch.DisplayFont, scratch.FillPaint, drawContrastOutline: false);
                 canvas.Restore();
             }
             else

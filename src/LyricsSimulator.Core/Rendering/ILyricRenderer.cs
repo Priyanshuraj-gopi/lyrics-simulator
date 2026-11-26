@@ -98,6 +98,7 @@ public static class SampleLyrics
             ActiveLineIndex: lineIdx,
             ActiveWordIndex: wordIdx,
             ActiveWordProgress: progress,
-            Lines: list);
+            Lines: list,
+            LoadState: list.Count == 0 ? LyricsLoadState.Idle : LyricsLoadState.Ready);
     }
 }

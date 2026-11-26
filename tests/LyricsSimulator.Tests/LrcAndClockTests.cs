@@ -1,4 +1,6 @@
 using LyricsSimulator.Core.Engine;
+using LyricsSimulator.Core.Models;
+using LyricsSimulator.Core.Rendering;
 using Xunit;
 
 namespace LyricsSimulator.Tests;
@@ -98,5 +100,90 @@ public sealed class LrcAndClockTests
         // Large seek snaps immediately
         clock.UpdateFromMedia(true, 20_000, 60_000, DateTimeOffset.MinValue);
         Assert.Equal(20_000, clock.GetPositionMs(), precision: 1);
+
+        // Minor drift (100ms) slews smoothly over 200ms rather than jumping
+        clock.UpdateFromMedia(true, 20_100, 60_000, DateTimeOffset.MinValue);
+        Assert.InRange(clock.GetPositionMs(), 19_995, 20_005);
+        fakeTicks = 1200; // +200ms elapsed -> slew completed -> 20_300ms
+        Assert.Equal(20_300, clock.GetPositionMs(), precision: 1);
+
+        // Pause freezes position cleanly
+        clock.UpdateFromMedia(false, 20_500, 60_000, DateTimeOffset.MinValue);
+        fakeTicks = 5000;
+        Assert.Equal(20_500, clock.GetPositionMs(), precision: 1);
+    }
+
+    [Fact]
+    public void TrackInfo_DefaultStructIsSafeAndEmpty()
+    {
+        TrackInfo defaultTrack = default;
+        Assert.True(defaultTrack.IsEmpty);
+        Assert.Equal("|", defaultTrack.NormalizedKey);
+        Assert.Equal(TrackInfo.Empty.NormalizedKey, defaultTrack.NormalizedKey);
+
+        var spaced = new TrackInfo("Spotify", "  Night City ", " M83  ", "", 1000, null);
+        Assert.False(spaced.IsEmpty);
+        Assert.Equal("m83|night city", spaced.NormalizedKey);
+    }
+
+    [Fact]
+    public void ParseLrc_PreservesUntaggedPrefixWordsBeforeEnhancedTags()
+    {
+        var singlePrefix = LrcParser.ParseLrc("[00:05.00]hello <00:05.50>world");
+        Assert.Single(singlePrefix);
+        Assert.Equal("hello world", singlePrefix[0].Text);
+        Assert.Equal(2, singlePrefix[0].Words.Count);
+        Assert.Equal("hello", singlePrefix[0].Words[0].Text);
+        Assert.Equal(5000, singlePrefix[0].Words[0].StartMs);
+        Assert.Equal("world", singlePrefix[0].Words[1].Text);
+        Assert.Equal(5500, singlePrefix[0].Words[1].StartMs);
+
+        var multiPrefix = LrcParser.ParseLrc("[00:05.00]oh baby <00:06.00>tonight");
+        Assert.Equal("oh baby tonight", multiPrefix[0].Text);
+        Assert.Equal(3, multiPrefix[0].Words.Count);
+        Assert.Equal("oh", multiPrefix[0].Words[0].Text);
+        Assert.Equal("baby", multiPrefix[0].Words[1].Text);
+        Assert.Equal("tonight", multiPrefix[0].Words[2].Text);
+    }
+
+    [Fact]
+    public void ParseLrc_MergesMixedAndDualElrcDuetsWithoutCorruptingTokens()
+    {
+        const string plainThenElrc = """
+            [00:10.00]Singer A
+            [00:10.00]<00:12.00>Singer <00:12.50>B
+            [00:15.00]Next
+            """;
+        var mixed = LrcParser.ParseLrc(plainThenElrc);
+        Assert.Equal(2, mixed.Count);
+        Assert.Equal("Singer A / Singer B", mixed[0].Text);
+        Assert.Contains(mixed[0].Words, w => w.Text == "Singer");
+        Assert.Contains(mixed[0].Words, w => w.Text == "/");
+        Assert.Contains(mixed[0].Words, w => w.Text == "B");
+        var frameMid = SampleLyrics.EvaluateAt(12_200, true, mixed);
+        Assert.Equal(0, frameMid.ActiveLineIndex);
+        Assert.True(frameMid.ActiveWordIndex >= 0);
+
+        const string dualElrc = """
+            [00:10.00]<00:10.00>hi <00:10.50>there
+            [00:10.00]<00:10.00>hey
+            [00:15.00]End
+            """;
+        var dual = LrcParser.ParseLrc(dualElrc);
+        Assert.Equal("hi there / hey", dual[0].Text);
+        Assert.Equal(["hi", "there", "/", "hey"], dual[0].Words.Select(w => w.Text).ToArray());
+
+        var literalSlash = LrcParser.ParseLrc("[00:05.00]AC / DC");
+        Assert.Equal("AC / DC", literalSlash[0].Text);
+    }
+
+    [Fact]
+    public void ParseLrc_PreservesInputOrderOnEqualTimestamps()
+    {
+        var input = string.Join('\n', Enumerable.Range(1, 20).Select(i => $"[00:{i % 3:00}.00]line-{i:00}"));
+        var parsed = LrcParser.ParseLrc(input);
+        // Zero-second group merges distinct simultaneous bodies in deterministic input order
+        Assert.StartsWith("line-03 / line-06", parsed[0].Text);
+        Assert.StartsWith("line-01 / line-04", parsed[1].Text);
     }
 }

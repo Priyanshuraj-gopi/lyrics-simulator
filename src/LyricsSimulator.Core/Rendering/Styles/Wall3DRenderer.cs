@@ -19,11 +19,7 @@ public sealed class Wall3DRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
-        if (theme.BackdropOpacity > 0.01f)
-        {
-            scratch.FillPaint.Color = new SKColor(16, 17, 20, (byte)(theme.BackdropOpacity * 200));
-            canvas.DrawRoundRect(new SKRect(8, 8, size.Width - 8, size.Height - 8), 12, 12, scratch.FillPaint);
-        }
+        FisheyeRenderer.DrawCardSurface(canvas, size, theme.BackdropOpacity, 14f, scratch);
 
         if (FisheyeRenderer.ShouldDrawIntroOrEmpty(in frame, canvas, size, in theme, scratch))
             return;
@@ -35,6 +31,7 @@ public sealed class Wall3DRenderer : ILyricRenderer
         bool outline = theme.BackdropOpacity < 0.50f;
 
         canvas.Save();
+        canvas.ClipRect(new SKRect(8, 8, size.Width - 8, size.Height - 8));
         var m = BuildPerspectiveMatrix(22f + drift);
         canvas.Translate(size.Width * 0.5f, size.Height * 0.52f);
         canvas.Concat(in m);
@@ -46,9 +43,9 @@ public sealed class Wall3DRenderer : ILyricRenderer
             if (idx < 0 || idx >= frame.Lines.Count) continue;
 
             float y = size.Height * 0.52f + offset * (baseSize * 1.75f);
-            float alpha = offset == 0 ? 1.0f : 0.38f;
+            float alpha = offset == 0 ? 1.0f : (offset < 0 ? 0.32f : 0.48f);
             var line = frame.Lines[idx];
-            float desired = offset == 0 ? baseSize * 1.12f : baseSize * 0.88f;
+            float desired = offset == 0 ? baseSize * 1.14f : (offset < 0 ? baseSize * 0.82f : baseSize * 0.90f);
             scratch.DisplayFont.Size = FisheyeRenderer.FitFontSize(line.Text, desired, maxW, scratch.DisplayFont, scratch);
 
             if (offset == 0 && line.Words.Count > 0)

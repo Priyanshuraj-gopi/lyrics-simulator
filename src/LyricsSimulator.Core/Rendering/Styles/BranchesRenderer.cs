@@ -11,11 +11,7 @@ public sealed class BranchesRenderer : ILyricRenderer
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
         var rect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
-        if (theme.BackdropOpacity > 0.01f)
-        {
-            scratch.FillPaint.Color = new SKColor(16, 17, 20, (byte)(theme.BackdropOpacity * 200));
-            canvas.DrawRoundRect(rect, 12, 12, scratch.FillPaint);
-        }
+        FisheyeRenderer.DrawCardSurface(canvas, size, theme.BackdropOpacity, 14f, scratch);
 
         if (FisheyeRenderer.ShouldDrawIntroOrEmpty(in frame, canvas, size, in theme, scratch))
             return;
@@ -32,6 +28,8 @@ public sealed class BranchesRenderer : ILyricRenderer
         var accent = new SKColor(theme.AccentArgb);
         var muted = new SKColor(theme.TextMutedArgb);
 
+        canvas.Save();
+        canvas.ClipRect(rect);
         scratch.StrokePaint.Color = FisheyeRenderer.WithAlpha(muted, 0.35f);
         scratch.StrokePaint.StrokeWidth = 1.5f;
         canvas.DrawLine(spineX, 24f, spineX, size.Height - 24f, scratch.StrokePaint);
@@ -86,5 +84,6 @@ public sealed class BranchesRenderer : ILyricRenderer
                 x += wordW + (word.TrailingSpace ? spaceW : 0f);
             }
         }
+        canvas.Restore();
     }
 }

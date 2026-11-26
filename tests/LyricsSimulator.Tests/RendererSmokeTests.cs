@@ -27,6 +27,10 @@ public sealed class RendererSmokeTests
             renderer.Render(in frame, canvas, new SKSize(820, 210), in theme, scratch);
             Assert.True(CountVisiblePixels(bmp) > 25, $"Renderer '{renderer.Id}' produced blank output at {positionMs}ms");
         }
+
+        Assert.Equal(0f, FisheyeRenderer.EaseOutCubic(-0.2f));
+        Assert.Equal(1f, FisheyeRenderer.EaseOutCubic(1.4f));
+        Assert.True(FisheyeRenderer.EaseOutCubic(0.5f) > 0.8f);
     }
 
     [Fact]
@@ -74,6 +78,101 @@ public sealed class RendererSmokeTests
         Assert.True(matrix.ScaleY < 1.0f);
     }
 
+    [Fact]
+    public void RenderScratch_FontFallbackMissingRejectsFakeMatch_AndIsolatesPrimaryFonts()
+    {
+        using var missingOnly = RenderScratch.CreatePreferredTypeface(SKFontStyle.Normal, "NonExistentFontXYZ_999");
+        Assert.Equal(SKTypeface.Default.Handle, missingOnly.Handle);
+
+        using var scratch = new RenderScratch();
+        // Private Use Area rune absent from standard fonts stays isolated per font handle
+        const int missingCp = 0xE001;
+        if (!scratch.DisplayFont.Typeface.ContainsGlyph(missingCp) && !scratch.MonoFont.Typeface.ContainsGlyph(missingCp))
+        {
+            var dispRes = scratch.ResolveTypefaceForCodepoint(missingCp, scratch.DisplayFont);
+            var monoRes = scratch.ResolveTypefaceForCodepoint(missingCp, scratch.MonoFont);
+            Assert.NotEqual(dispRes.Handle, monoRes.Handle);
+            Assert.Equal(scratch.DisplayFont.Typeface.Handle, dispRes.Handle);
+            Assert.Equal(scratch.MonoFont.Typeface.Handle, monoRes.Handle);
+        }
+    }
+
+    [Fact]
+    public void RenderScratch_ScalesOutlineAlpha_AndClipsExtremeLongLinesWithinCardBounds()
+    {
+        using var bmp = new SKBitmap(500, 160, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        using var scratch = new RenderScratch();
+
+        // Zero alpha text must draw 0 outline or fill pixels
+        canvas.Clear(SKColors.Transparent);
+        scratch.FillPaint.Color = new SKColor(255, 255, 255, 0);
+        scratch.DrawTextWithFallback(canvas, "Hidden line", 250f, 80f, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, drawContrastOutline: true);
+        Assert.Equal(0, CountVisiblePixels(bmp));
+
+        // Low opacity text (alpha=40) must keep outline alpha proportional (< 100), not opaque 210
+        canvas.Clear(SKColors.Transparent);
+        scratch.FillPaint.Color = new SKColor(240, 240, 240, 40);
+        scratch.DrawTextWithFallback(canvas, "Faded line", 250f, 80f, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, drawContrastOutline: true);
+        Assert.True(CountVisiblePixels(bmp) > 10);
+        Assert.True(MaxPixelAlpha(bmp) <= 75, $"Expected scaled outline alpha <= 75, got {MaxPixelAlpha(bmp)}");
+
+        // All 6 renderers keep unbroken 160-char lines clipped inside (8,8..W-8,H-8) when BackdropOpacity=0
+        string mega = new('M', 160);
+        var longLine = new LyricLine(0, 5000, mega, [new(mega, 0, 5000, false)]);
+        var frame = new LyricFrame(2500, 5000, true, "Track", "Artist", 0, 0, 0.5f, [longLine]);
+        var noBg = StyleTheme.StudioDefault with { BackdropOpacity = 0f };
+        foreach (var r in RendererRegistry.All)
+        {
+            canvas.Clear(SKColors.Transparent);
+            r.Render(in frame, canvas, new SKSize(500, 160), in noBg, scratch);
+            Assert.Equal(0, CountOuterMarginPixels(bmp, margin: 6));
+        }
+    }
+
+    [Fact]
+    public void RenderScratch_HandlesZwjCombiningMarksAndRtlWithoutCrashing()
+    {
+        using var bmp = new SKBitmap(640, 180, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        using var scratch = new RenderScratch();
+        const string polyglot = "👨‍👩‍👧‍👦 café\u0301 مرحبا שָׁלוֹם";
+        var lines = new List<LyricLine> { new(0, 4000, polyglot, [new("👨‍👩‍👧‍👦", 0, 1500), new("café\u0301", 1500, 2500), new("مرحبا", 2500, 3200), new("שָׁלוֹם", 3200, 4000, false)]) };
+        var frame = SampleLyrics.EvaluateAt(2600, true, lines);
+        var noBg = StyleTheme.StudioDefault with { BackdropOpacity = 0f };
+
+        foreach (var r in RendererRegistry.All)
+        {
+            canvas.Clear(SKColors.Transparent);
+            r.Render(in frame, canvas, new SKSize(640, 180), in noBg, scratch);
+            Assert.True(CountVisiblePixels(bmp) > 20, $"Renderer '{r.Id}' rendered empty polyglot/ZWJ output");
+        }
+    }
+
+    [Fact]
+    public void Renderer_DistinguishesSearchingNotFoundAndFailedLoadStates()
+    {
+        using var bmp = new SKBitmap(600, 160, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        using var scratch = new RenderScratch();
+        var theme = StyleTheme.StudioDefault with { BackdropOpacity = 0f };
+        var r = new FisheyeRenderer();
+
+        byte[] Capture(LyricsLoadState state)
+        {
+            canvas.Clear(SKColors.Transparent);
+            var f = new LyricFrame(0, 0, false, "Song", "Artist", -1, -1, 0f, [], LoadState: state);
+            r.Render(in f, canvas, new SKSize(600, 160), in theme, scratch);
+            return bmp.GetPixelSpan().ToArray();
+        }
+
+        byte[] searching = Capture(LyricsLoadState.Searching);
+        byte[] notFound = Capture(LyricsLoadState.NotFound);
+        byte[] failed = Capture(LyricsLoadState.Failed);
+        Assert.False(searching.AsSpan().SequenceEqual(notFound));
+        Assert.False(notFound.AsSpan().SequenceEqual(failed));
+    }
+
     private static int CountVisiblePixels(SKBitmap bmp)
     {
         int count = 0;
@@ -81,6 +180,32 @@ public sealed class RendererSmokeTests
         for (int i = 3; i < span.Length; i += 4)
         {
             if (span[i] > 10) count++;
+        }
+        return count;
+    }
+
+    private static byte MaxPixelAlpha(SKBitmap bmp)
+    {
+        byte max = 0;
+        var span = bmp.GetPixelSpan();
+        for (int i = 3; i < span.Length; i += 4)
+        {
+            if (span[i] > max) max = span[i];
+        }
+        return max;
+    }
+
+    private static int CountOuterMarginPixels(SKBitmap bmp, int margin)
+    {
+        int count = 0;
+        for (int y = 0; y < bmp.Height; y++)
+        {
+            for (int x = 0; x < bmp.Width; x++)
+            {
+                if (x >= margin && x < bmp.Width - margin && y >= margin && y < bmp.Height - margin)
+                    continue;
+                if (bmp.GetPixel(x, y).Alpha > 15) count++;
+            }
         }
         return count;
     }

@@ -33,7 +33,7 @@ public static partial class LrcParser
         if (offsetMatch.Success && int.TryParse(offsetMatch.Groups[1].Value, out int parsedOffset))
             globalOffsetMs = parsedOffset;
 
-        var entries = new List<(double StartMs, string Body)>();
+        var entries = new List<(double StartMs, int Order, string Body)>();
 
         foreach (string rawLine in raw.TrimStart('\uFEFF').Split('\n'))
         {
@@ -49,71 +49,167 @@ public static partial class LrcParser
             foreach (Match m in matches)
             {
                 double ts = ParseTimestampMs(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value) + globalOffsetMs;
-                entries.Add((Math.Max(0, ts), body));
+                entries.Add((Math.Max(0, ts), entries.Count, body));
             }
         }
 
         if (entries.Count == 0) return [];
-        entries.Sort((a, b) => a.StartMs.CompareTo(b.StartMs));
+        entries.Sort((a, b) =>
+        {
+            int cmp = a.StartMs.CompareTo(b.StartMs);
+            return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
+        });
 
-        // Merge simultaneous duet/translation timestamps cleanly instead of collapsing the first line to 200ms
-        var merged = new List<(double StartMs, string Body)>(entries.Count);
+        // Group simultaneous duet/translation timestamps (preserving source order) before parsing tokens
+        var groups = new List<(double StartMs, List<string> Bodies)>(entries.Count);
         foreach (var e in entries)
         {
-            if (merged.Count > 0 && Math.Abs(merged[^1].StartMs - e.StartMs) <= 50.0)
+            if (groups.Count > 0 && Math.Abs(groups[^1].StartMs - e.StartMs) <= 50.0)
             {
-                if (!string.IsNullOrWhiteSpace(e.Body) && !string.Equals(merged[^1].Body, e.Body, StringComparison.Ordinal))
-                    merged[^1] = (merged[^1].StartMs, string.IsNullOrWhiteSpace(merged[^1].Body) ? e.Body : $"{merged[^1].Body} / {e.Body}");
+                if (!string.IsNullOrWhiteSpace(e.Body) && !groups[^1].Bodies.Contains(e.Body, StringComparer.Ordinal))
+                    groups[^1].Bodies.Add(e.Body);
             }
             else
             {
-                merged.Add(e);
+                var bodies = new List<string>(2);
+                if (!string.IsNullOrWhiteSpace(e.Body))
+                    bodies.Add(e.Body);
+                groups.Add((e.StartMs, bodies));
             }
         }
 
-        var result = new List<LyricLine>(merged.Count);
-        for (int i = 0; i < merged.Count; i++)
+        var result = new List<LyricLine>(groups.Count);
+        for (int i = 0; i < groups.Count; i++)
         {
-            double start = merged[i].StartMs;
-            double nextStart = i + 1 < merged.Count
-                ? merged[i + 1].StartMs
+            double start = groups[i].StartMs;
+            double nextStart = i + 1 < groups.Count
+                ? groups[i + 1].StartMs
                 : (fallbackDurationMs > start ? fallbackDurationMs : start + 4000.0);
             double end = Math.Max(start + 200.0, nextStart);
-            string body = merged[i].Body;
+            var bodies = groups[i].Bodies;
 
-            if (string.IsNullOrWhiteSpace(body))
+            if (bodies.Count == 0)
             {
                 result.Add(new LyricLine(start, end, string.Empty, []));
                 continue;
             }
 
-            var eMatches = EnhancedWordRegex().Matches(body);
-            if (eMatches.Count > 0)
+            if (bodies.Count == 1)
             {
-                var words = new List<WordSpan>(eMatches.Count);
-                for (int w = 0; w < eMatches.Count; w++)
+                var (text, words, _) = ParseLrcBody(bodies[0], start, end, globalOffsetMs);
+                result.Add(new LyricLine(start, end, text, words));
+                continue;
+            }
+
+            // Parse each simultaneous line independently first so eLRC tags stay isolated from " / "
+            var parsedParts = new List<(string Text, List<WordSpan> Words, bool HasElrc)>(bodies.Count);
+            bool anyElrc = false;
+            foreach (string partBody in bodies)
+            {
+                var parsed = ParseLrcBody(partBody, start, end, globalOffsetMs);
+                if (string.IsNullOrWhiteSpace(parsed.Text)) continue;
+                anyElrc |= parsed.HasElrc;
+                parsedParts.Add(parsed);
+            }
+
+            if (parsedParts.Count == 0)
+            {
+                result.Add(new LyricLine(start, end, string.Empty, []));
+                continue;
+            }
+
+            string mergedText = string.Join(" / ", parsedParts.Select(p => p.Text));
+            if (!anyElrc)
+            {
+                result.Add(new LyricLine(start, end, mergedText, SynthesizeWords(mergedText, start, end)));
+                continue;
+            }
+
+            var mergedWords = new List<WordSpan>(parsedParts.Sum(p => p.Words.Count) + parsedParts.Count);
+            for (int p = 0; p < parsedParts.Count; p++)
+            {
+                var part = parsedParts[p];
+                if (p > 0 && mergedWords.Count > 0)
                 {
-                    var wm = eMatches[w];
-                    double wStart = Math.Max(start, ParseTimestampMs(wm.Groups[1].Value, wm.Groups[2].Value, wm.Groups[3].Value) + globalOffsetMs);
-                    double wEnd = w + 1 < eMatches.Count
-                        ? Math.Max(wStart + 40.0, ParseTimestampMs(eMatches[w + 1].Groups[1].Value, eMatches[w + 1].Groups[2].Value, eMatches[w + 1].Groups[3].Value) + globalOffsetMs)
-                        : end;
-                    string rawToken = wm.Groups[4].Value;
-                    bool hasSpace = rawToken.Length > 0 && char.IsWhiteSpace(rawToken[^1]);
-                    string token = rawToken.Trim();
-                    if (token.Length > 0) words.Add(new WordSpan(token, wStart, wEnd, hasSpace && w < eMatches.Count - 1));
+                    mergedWords[^1] = mergedWords[^1] with { TrailingSpace = true };
+                    double sepTime = mergedWords[^1].EndMs;
+                    mergedWords.Add(new WordSpan("/", sepTime, sepTime, TrailingSpace: true));
                 }
 
-                result.Add(new LyricLine(start, end, JoinWords(words), words));
+                // Bound an untagged singer before a later eLRC singer so EvaluateAt sweeps both sequentially
+                if (!part.HasElrc && p + 1 < parsedParts.Count && parsedParts[p + 1].Words.Count > 0 && parsedParts[p + 1].Words[0].StartMs > start + 150.0)
+                {
+                    double capEnd = Math.Min(end, parsedParts[p + 1].Words[0].StartMs);
+                    mergedWords.AddRange(SynthesizeWords(part.Text, start, capEnd));
+                }
+                else
+                {
+                    mergedWords.AddRange(part.Words);
+                }
             }
-            else
-            {
-                var words = SynthesizeWords(body, start, end);
-                result.Add(new LyricLine(start, end, body, words));
-            }
+
+            result.Add(new LyricLine(start, end, mergedText, mergedWords));
         }
 
         return result;
+    }
+
+    private static (string Text, List<WordSpan> Words, bool HasElrc) ParseLrcBody(string body, double start, double end, int globalOffsetMs)
+    {
+        var eMatches = EnhancedWordRegex().Matches(body);
+        if (eMatches.Count == 0)
+            return (body, [.. SynthesizeWords(body, start, end)], false);
+
+        var words = new List<WordSpan>(eMatches.Count + 4);
+        int firstIdx = eMatches[0].Index;
+        if (firstIdx > 0)
+        {
+            string rawPrefix = body[..firstIdx];
+            string trimmedPrefix = rawPrefix.Trim();
+            if (trimmedPrefix.Length > 0)
+            {
+                double firstTagStart = Math.Max(start, ParseTimestampMs(eMatches[0].Groups[1].Value, eMatches[0].Groups[2].Value, eMatches[0].Groups[3].Value) + globalOffsetMs);
+                double prefixEnd = firstTagStart > start ? Math.Min(end, firstTagStart) : Math.Min(end, start + 250.0);
+                var prefixWords = SynthesizeWords(trimmedPrefix, start, prefixEnd);
+                if (prefixWords.Count > 0)
+                {
+                    words.AddRange(prefixWords);
+                    words[^1] = words[^1] with { TrailingSpace = char.IsWhiteSpace(rawPrefix[^1]) };
+                }
+            }
+        }
+
+        for (int w = 0; w < eMatches.Count; w++)
+        {
+            var wm = eMatches[w];
+            double wStart = Math.Max(start, ParseTimestampMs(wm.Groups[1].Value, wm.Groups[2].Value, wm.Groups[3].Value) + globalOffsetMs);
+            double rawEnd = w + 1 < eMatches.Count
+                ? Math.Max(wStart + 40.0, ParseTimestampMs(eMatches[w + 1].Groups[1].Value, eMatches[w + 1].Groups[2].Value, eMatches[w + 1].Groups[3].Value) + globalOffsetMs)
+                : Math.Max(wStart + 40.0, end);
+            double wEnd = Math.Max(wStart + 40.0, Math.Min(end, rawEnd));
+
+            string rawToken = wm.Groups[4].Value;
+            bool hasSpace = rawToken.Length > 0 && char.IsWhiteSpace(rawToken[^1]);
+            string token = rawToken.Trim();
+            if (token.Length == 0) continue;
+
+            if (token.Contains(' '))
+            {
+                var split = SynthesizeWords(token, wStart, wEnd);
+                if (split.Count > 0)
+                {
+                    words.AddRange(split);
+                    words[^1] = words[^1] with { TrailingSpace = hasSpace && w < eMatches.Count - 1 };
+                }
+            }
+            else
+            {
+                words.Add(new WordSpan(token, wStart, wEnd, hasSpace && w < eMatches.Count - 1));
+            }
+        }
+
+        string reconstructed = JoinWords(words);
+        return (string.IsNullOrEmpty(reconstructed) ? body : reconstructed, words, true);
     }
 
     public static IReadOnlyList<LyricLine> ParseYrc(string raw)

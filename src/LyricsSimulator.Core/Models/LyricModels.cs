@@ -30,8 +30,19 @@ public readonly record struct TrackInfo(
     double DurationMs,
     byte[]? ThumbnailBytes)
 {
+    public static TrackInfo Empty => new(string.Empty, string.Empty, string.Empty, string.Empty, 0, null);
     public bool IsEmpty => string.IsNullOrWhiteSpace(Title);
-    public string NormalizedKey => $"{Artist.Trim().ToLowerInvariant()}|{Title.Trim().ToLowerInvariant()}";
+    public string NormalizedKey => $"{(Artist ?? string.Empty).Trim().ToLowerInvariant()}|{(Title ?? string.Empty).Trim().ToLowerInvariant()}";
+}
+
+public enum LyricsLoadState
+{
+    Idle,
+    Searching,
+    Ready,
+    Instrumental,
+    NotFound,
+    Failed
 }
 
 public readonly record struct LyricFrame(
@@ -44,7 +55,8 @@ public readonly record struct LyricFrame(
     int ActiveWordIndex,
     float ActiveWordProgress,
     IReadOnlyList<LyricLine> Lines,
-    bool IsInstrumental = false);
+    bool IsInstrumental = false,
+    LyricsLoadState LoadState = LyricsLoadState.Ready);
 
 public readonly record struct StyleTheme(
     uint AccentArgb,
@@ -86,6 +98,7 @@ public sealed class AppSettings
     public bool StartWithWindows { get; set; }
     public bool OverlayLocked { get; set; } = true;
     public bool OverlayVisible { get; set; } = true;
+    public bool? HasCustomPosition { get; set; }
     public double OverlayX { get; set; } = -1;
     public double OverlayY { get; set; } = -1;
     public double OverlayWidth { get; set; } = 820;

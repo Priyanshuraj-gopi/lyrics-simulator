@@ -30,12 +30,17 @@ public sealed class MessagesRenderer : ILyricRenderer
         float boxY = size.Height * 0.5f - boxH * 0.5f;
 
         var rect = new SKRect(boxX, boxY, boxX + boxW, boxY + boxH);
-        scratch.FillPaint.Color = new SKColor(18, 20, 25, (byte)Math.Clamp(theme.BackdropOpacity * 255 + 140, 180, 245));
-        canvas.DrawRoundRect(rect, 8f, 8f, scratch.FillPaint);
+        scratch.FillPaint.Color = new SKColor(18, 20, 25, (byte)Math.Clamp(theme.BackdropOpacity * 255 + 148, 185, 246));
+        canvas.DrawRoundRect(rect, 10f, 10f, scratch.FillPaint);
 
-        scratch.StrokePaint.Color = new SKColor(theme.AccentArgb);
+        scratch.StrokePaint.Color = FisheyeRenderer.WithAlpha(new SKColor(theme.AccentArgb), 0.72f);
         scratch.StrokePaint.StrokeWidth = 1f;
-        canvas.DrawRoundRect(rect, 8f, 8f, scratch.StrokePaint);
+        canvas.DrawRoundRect(rect, 10f, 10f, scratch.StrokePaint);
+
+        // Editorial accent stripe along leading edge of bubble
+        float stripeX = alignRight ? rect.Right - 4f : rect.Left + 2f;
+        scratch.FillPaint.Color = new SKColor(theme.AccentArgb);
+        canvas.DrawRoundRect(new SKRect(stripeX, rect.Top + 6f, stripeX + 2.5f, rect.Bottom - 6f), 1.25f, 1.25f, scratch.FillPaint);
 
         float textCenterX = boxX + boxW * 0.5f;
         float baselineY = boxY + padY + fontSize * 0.82f;

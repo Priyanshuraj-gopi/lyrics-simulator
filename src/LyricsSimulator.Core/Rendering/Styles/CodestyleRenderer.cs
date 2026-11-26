@@ -36,12 +36,29 @@ public sealed class CodestyleRenderer : ILyricRenderer
         canvas.Save();
         canvas.ClipRect(rect);
 
+        if (size.Height >= 150f)
+        {
+            scratch.MonoFont.Size = 10.5f;
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(accent, 0.75f);
+            string tabName = string.IsNullOrWhiteSpace(frame.TrackTitle) ? "lyrics.lrc" : $"{frame.TrackTitle.Trim()}.lrc";
+            scratch.DrawTextWithFallback(canvas, tabName, gutterX, 23f, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);
+            scratch.StrokePaint.Color = new SKColor(36, 39, 47, 190);
+            scratch.StrokePaint.StrokeWidth = 1f;
+            canvas.DrawLine(rect.Left + 10f, 30f, rect.Right - 10f, 30f, scratch.StrokePaint);
+            centerY = size.Height * 0.58f;
+        }
+
         for (int offset = -1; offset <= 1; offset++)
         {
             int idx = active + offset;
             if (idx < 0 || idx >= frame.Lines.Count) continue;
 
             float y = centerY + offset * lineHeight;
+            if (offset == 0)
+            {
+                scratch.FillPaint.Color = new SKColor(255, 255, 255, 10);
+                canvas.DrawRoundRect(new SKRect(rect.Left + 8f, y - baseFontSize * 0.92f, rect.Right - 8f, y + baseFontSize * 0.36f), 4f, 4f, scratch.FillPaint);
+            }
             scratch.MonoFont.Size = baseFontSize;
             scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, offset == 0 ? 0.85f : 0.40f);
             canvas.DrawText($"{idx + 1:00}", gutterX, y, SKTextAlign.Left, scratch.MonoFont, scratch.FillPaint);

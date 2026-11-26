@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Threading;
 using LyricsSimulator.App.Platform;
 using LyricsSimulator.Core.Models;
@@ -9,23 +11,35 @@ using LyricsSimulator.Core.Rendering;
 
 namespace LyricsSimulator.App.UI;
 
+public sealed record StyleCard(ILyricRenderer Renderer, string Tagline)
+{
+    public string Id => Renderer.Id;
+    public string DisplayName => Renderer.DisplayName;
+}
+
 public partial class SettingsWindow : Window
 {
+    private readonly List<StyleCard> _styleCards;
     private readonly AppSettings _settings;
     private readonly DispatcherTimer _previewTimer;
     private double _previewMs = 4200;
     private bool _previewPlaying = true;
     private bool _loading = true;
     private bool _updatingScrub;
+    private bool _disposed;
 
     private IReadOnlyList<LyricLine> _previewLines = SampleLyrics.PreviewLines;
     private uint _previewAccentArgb = StyleTheme.StudioDefault.AccentArgb;
     private bool _previewInstrumental;
+    private LyricsLoadState _previewLoadState = LyricsLoadState.Ready;
+    private string _previewTitle = "Midnight City";
 
     public event Action? SettingsChanged;
     public event Action? DragModeRequested;
     public event Action? ReloadLyricsRequested;
     public event Action? PaletteToggleRequested;
+    public event Action? VisibilityToggleRequested;
+    public event Action? ResetPositionRequested;
 
     public SettingsWindow() : this(new AppSettings()) { }
 
@@ -34,8 +48,9 @@ public partial class SettingsWindow : Window
         _settings = settings;
         InitializeComponent();
 
-        StyleList.ItemsSource = RendererRegistry.All;
-        StyleList.SelectedItem = RendererRegistry.GetById(settings.ActiveStyleId);
+        _styleCards = RendererRegistry.All.Select(r => new StyleCard(r, GetTagline(r.Id))).ToList();
+        StyleList.ItemsSource = _styleCards;
+        StyleList.SelectedItem = _styleCards.FirstOrDefault(c => string.Equals(c.Id, settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase)) ?? _styleCards[0];
 
         AlbumPaletteCheck.IsChecked = settings.UseAlbumPalette;
         FullscreenHideCheck.IsChecked = settings.HideInFullscreen;
@@ -50,6 +65,7 @@ public partial class SettingsWindow : Window
             _ => 0
         };
         FpsCombo.SelectedIndex = settings.MaxFps <= 30 ? 1 : 0;
+        SyncVisibilityState(settings.OverlayVisible);
 
         UpdateReadouts();
         _loading = false;
@@ -57,7 +73,7 @@ public partial class SettingsWindow : Window
         _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
         _previewTimer.Tick += (_, _) =>
         {
-            if (!_previewPlaying) return;
+            if (_disposed || !_previewPlaying || WindowState == WindowState.Minimized) return;
             double maxMs = _previewLines.Count > 0 ? Math.Max(2000, _previewLines[^1].EndMs) : 10200;
             _previewMs = (_previewMs + 33) % maxMs;
             _updatingScrub = true;
@@ -66,11 +82,32 @@ public partial class SettingsWindow : Window
             _updatingScrub = false;
             RenderPreview();
         };
-        Opened += (_, _) => { RenderPreview(); _previewTimer.Start(); };
-        Closed += (_, _) => _previewTimer.Stop();
+        PropertyChanged += (_, args) =>
+        {
+            if (_disposed || args.Property != WindowStateProperty) return;
+            if (WindowState == WindowState.Minimized)
+                _previewTimer.Stop();
+            else if (IsVisible)
+            {
+                RenderPreview();
+                if (!_previewTimer.IsEnabled) _previewTimer.Start();
+            }
+        };
+        Opened += (_, _) => { RenderPreview(); if (WindowState != WindowState.Minimized && !_previewTimer.IsEnabled) _previewTimer.Start(); };
+        Closed += (_, _) =>
+        {
+            _disposed = true;
+            _previewTimer.Stop();
+        };
     }
 
-    public void UpdateActiveSource(string label, IReadOnlyList<LyricLine>? liveLines = null, uint? accentArgb = null, bool isInstrumental = false)
+    public void UpdateActiveSource(
+        string label,
+        IReadOnlyList<LyricLine>? liveLines = null,
+        uint? accentArgb = null,
+        bool isInstrumental = false,
+        LyricsLoadState loadState = LyricsLoadState.Ready,
+        string? trackTitle = null)
     {
         if (ActiveSourceLabel != null)
             ActiveSourceLabel.Text = label;
@@ -78,6 +115,8 @@ public partial class SettingsWindow : Window
         _previewLines = liveLines is { Count: > 0 } ? liveLines : SampleLyrics.PreviewLines;
         _previewAccentArgb = accentArgb ?? StyleTheme.StudioDefault.AccentArgb;
         _previewInstrumental = isInstrumental;
+        _previewLoadState = liveLines is { Count: > 0 } ? LyricsLoadState.Ready : loadState;
+        _previewTitle = string.IsNullOrWhiteSpace(trackTitle) ? "Midnight City" : trackTitle;
 
         double maxMs = _previewLines.Count > 0 ? Math.Max(2000, _previewLines[^1].EndMs) : 10200;
         _updatingScrub = true;
@@ -88,20 +127,56 @@ public partial class SettingsWindow : Window
         RenderPreview();
     }
 
+    public void SyncOffsetReadout() => UpdateReadouts();
+
+    internal void SyncDragModeState(bool overlayLocked, HotkeyRegistrationResult hotkeys)
+    {
+        if (DragModeBtn != null)
+            DragModeBtn.Content = overlayLocked ? "Drag Mode: Locked" : "Drag Mode: UNLOCKED";
+
+        if (HotkeyStatusText != null)
+        {
+            HotkeyStatusText.Text = hotkeys.FormatStatus();
+            HotkeyStatusText.Foreground = hotkeys.HasConflict
+                ? Brush.Parse("#F59E0B")
+                : Brush.Parse("#7A8190");
+        }
+    }
+
     public void SyncSelectedStyle(string styleId)
     {
         _loading = true;
-        StyleList.SelectedItem = RendererRegistry.GetById(styleId);
+        StyleList.SelectedItem = _styleCards.FirstOrDefault(c => string.Equals(c.Id, styleId, StringComparison.OrdinalIgnoreCase)) ?? _styleCards[0];
         _loading = false;
         RenderPreview();
     }
 
+    public void SyncVisibilityState(bool visible)
+    {
+        if (VisibilityBtn != null)
+            VisibilityBtn.Content = visible ? "Overlay: Visible" : "Overlay: Hidden";
+    }
+
+    private static string GetTagline(string id) => id switch
+    {
+        "fisheye" => "Focused center scale & glow sweep",
+        "wall3d" => "Receding perspective lyric plane",
+        "messages" => "Editorial alternating speech pills",
+        "codestyle" => "Monospace buffer, comments & cursor",
+        "branches" => "Spine timeline & per-word nodes",
+        "constellation" => "Star-linked drifting vertices",
+        _ => "Visual lyric style"
+    };
+
     private void RenderPreview()
     {
+        if (_disposed) return;
         var renderer = RendererRegistry.GetById(_settings.ActiveStyleId);
         var frame = SampleLyrics.EvaluateAt(_previewMs, _previewPlaying, _previewLines) with
         {
-            IsInstrumental = _previewInstrumental
+            TrackTitle = _previewTitle,
+            IsInstrumental = _previewInstrumental,
+            LoadState = _previewLoadState
         };
         uint accent = _settings.UseAlbumPalette ? _previewAccentArgb : StyleTheme.StudioDefault.AccentArgb;
         var theme = StyleTheme.StudioDefault with
@@ -127,9 +202,9 @@ public partial class SettingsWindow : Window
     private void OnStyleSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
-        if (StyleList.SelectedItem is ILyricRenderer r)
+        if (StyleList.SelectedItem is StyleCard card)
         {
-            _settings.ActiveStyleId = r.Id;
+            _settings.ActiveStyleId = card.Id;
             SettingsStore.Save(_settings);
             SettingsChanged?.Invoke();
             RenderPreview();
@@ -224,4 +299,6 @@ public partial class SettingsWindow : Window
     }
 
     private void OnToggleDragMode(object? sender, RoutedEventArgs e) => DragModeRequested?.Invoke();
+    private void OnToggleVisibility(object? sender, RoutedEventArgs e) => VisibilityToggleRequested?.Invoke();
+    private void OnResetPosition(object? sender, RoutedEventArgs e) => ResetPositionRequested?.Invoke();
 }

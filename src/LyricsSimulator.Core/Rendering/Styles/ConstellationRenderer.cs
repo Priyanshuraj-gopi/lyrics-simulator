@@ -10,19 +10,21 @@ public sealed class ConstellationRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
-        if (theme.BackdropOpacity > 0.01f)
-        {
-            scratch.FillPaint.Color = new SKColor(12, 14, 18, (byte)(theme.BackdropOpacity * 220));
-            canvas.DrawRoundRect(new SKRect(8, 8, size.Width - 8, size.Height - 8), 12, 12, scratch.FillPaint);
-        }
+        FisheyeRenderer.DrawCardSurface(canvas, size, theme.BackdropOpacity, 14f, scratch);
 
-        int seed = Math.Abs((frame.TrackTitle ?? "default").GetHashCode());
+        uint seed = 2166136261u;
+        foreach (char ch in frame.TrackTitle ?? "default")
+            seed = (seed ^ ch) * 16777619u;
+        uint spanW = (uint)Math.Max(100, (int)size.Width - 40);
+        uint spanH = (uint)Math.Max(60, (int)size.Height - 30);
         var muted = new SKColor(theme.TextMutedArgb);
         for (int s = 0; s < 18; s++)
         {
-            float sx = ((seed * 31 + s * 197) % Math.Max(100, (int)size.Width - 40)) + 20f;
-            float sy = ((seed * 17 + s * 113) % Math.Max(60, (int)size.Height - 30)) + 15f;
-            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, 0.28f);
+            uint u = (uint)s;
+            float sx = ((seed * 31u + u * 197u) % spanW) + 20f;
+            float sy = ((seed * 17u + u * 113u) % spanH) + 15f;
+            float twinkle = 0.18f + 0.16f * (0.5f + 0.5f * (float)Math.Sin(frame.PositionMs * 0.002 + s * 1.1));
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, twinkle);
             canvas.DrawCircle(sx, sy, (s % 3 == 0) ? 1.8f : 1.1f, scratch.FillPaint);
         }
 
@@ -39,10 +41,13 @@ public sealed class ConstellationRenderer : ILyricRenderer
         var primary = new SKColor(theme.TextPrimaryArgb);
         bool outline = theme.BackdropOpacity < 0.50f;
 
+        canvas.Save();
+        canvas.ClipRect(new SKRect(8, 8, size.Width - 8, size.Height - 8));
         if (line.Words.Count == 0)
         {
             scratch.FillPaint.Color = primary;
             scratch.DrawTextWithFallback(canvas, line.Text, size.Width * 0.5f, size.Height * 0.54f, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, outline);
+            canvas.Restore();
             return;
         }
 
@@ -92,5 +97,6 @@ public sealed class ConstellationRenderer : ILyricRenderer
             prevNodeY = nodeY;
             x += wordW + (word.TrailingSpace ? spaceW : 0f);
         }
+        canvas.Restore();
     }
 }

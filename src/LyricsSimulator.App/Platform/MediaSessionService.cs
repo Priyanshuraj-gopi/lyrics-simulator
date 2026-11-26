@@ -13,6 +13,8 @@ public sealed class MediaSessionService : IMediaSessionSource
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private GlobalSystemMediaTransportControlsSession? _activeSession;
     private CancellationTokenSource? _debounceCts;
+    private long _sessionGeneration;
+    private bool _disposed;
     private string _preferredPlayer = "Auto";
     private string _lastTrackKey = string.Empty;
     private bool _hasThumbnailForCurrentTrack;
@@ -30,15 +32,18 @@ public sealed class MediaSessionService : IMediaSessionSource
     {
         try
         {
-            _manager = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(ct);
-            _manager.CurrentSessionChanged += OnSessionsChanged;
-            _manager.SessionsChanged += OnSessionsChanged;
+            var mgr = await GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask(ct);
+            lock (_sessionLock)
+            {
+                if (_disposed || ct.IsCancellationRequested) return;
+                _manager = mgr;
+                _manager.CurrentSessionChanged += OnSessionsChanged;
+                _manager.SessionsChanged += OnSessionsChanged;
+            }
             AttachBestSession();
         }
-        catch (Exception)
-        {
-            // GSMTC unavailable in restricted/headless contexts
-        }
+        catch (OperationCanceledException) { }
+        catch (COMException) { }
     }
 
     private void OnSessionsChanged(GlobalSystemMediaTransportControlsSessionManager sender, object args) =>
@@ -46,42 +51,83 @@ public sealed class MediaSessionService : IMediaSessionSource
 
     private void AttachBestSession()
     {
+        GlobalSystemMediaTransportControlsSession? attached = null;
+        bool emitIdle = false;
+
         lock (_sessionLock)
         {
-            if (_manager == null) return;
-            var next = SelectBestSession(_manager);
+            if (_disposed || _manager == null) return;
+            GlobalSystemMediaTransportControlsSession? next = SelectBestSessionSafe(_manager);
             if (ReferenceEquals(next, _activeSession)) return;
 
+            _sessionGeneration++;
             if (_activeSession != null)
             {
-                _activeSession.MediaPropertiesChanged -= OnMediaPropertiesChanged;
-                _activeSession.PlaybackInfoChanged -= OnPlaybackInfoChanged;
-                _activeSession.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
+                try
+                {
+                    _activeSession.MediaPropertiesChanged -= OnMediaPropertiesChanged;
+                    _activeSession.PlaybackInfoChanged -= OnPlaybackInfoChanged;
+                    _activeSession.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
+                }
+                catch (COMException) { }
             }
 
             _activeSession = next;
             if (_activeSession != null)
             {
-                _activeSession.MediaPropertiesChanged += OnMediaPropertiesChanged;
-                _activeSession.PlaybackInfoChanged += OnPlaybackInfoChanged;
-                _activeSession.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
-                EmitPlaybackAndTimeline(_activeSession);
-                ScheduleMediaRead(_activeSession);
+                try
+                {
+                    _activeSession.MediaPropertiesChanged += OnMediaPropertiesChanged;
+                    _activeSession.PlaybackInfoChanged += OnPlaybackInfoChanged;
+                    _activeSession.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
+                    attached = _activeSession;
+                }
+                catch (COMException)
+                {
+                    _activeSession = null;
+                    _lastTrackKey = string.Empty;
+                    _hasThumbnailForCurrentTrack = false;
+                    emitIdle = true;
+                }
             }
             else
             {
                 _lastTrackKey = string.Empty;
                 _hasThumbnailForCurrentTrack = false;
-                TrackChanged?.Invoke(new TrackInfo("", "", "", "", 0, null));
-                PlaybackUpdated?.Invoke(false, 0, 0, DateTimeOffset.UtcNow, 1.0);
+                emitIdle = true;
             }
+        }
+
+        // Invoke external subscribers strictly outside _sessionLock
+        if (attached != null)
+        {
+            EmitPlaybackAndTimeline(attached);
+            ScheduleMediaRead(attached);
+        }
+        else if (emitIdle)
+        {
+            TrackChanged?.Invoke(TrackInfo.Empty);
+            PlaybackUpdated?.Invoke(false, 0, 0, DateTimeOffset.UtcNow, 1.0);
         }
     }
 
-    private GlobalSystemMediaTransportControlsSession? SelectBestSession(GlobalSystemMediaTransportControlsSessionManager mgr)
+    private GlobalSystemMediaTransportControlsSession? SelectBestSessionSafe(GlobalSystemMediaTransportControlsSessionManager mgr)
     {
-        var sessions = mgr.GetSessions();
-        if (sessions.Count == 0) return mgr.GetCurrentSession();
+        IReadOnlyList<GlobalSystemMediaTransportControlsSession> sessions;
+        try
+        {
+            sessions = mgr.GetSessions();
+        }
+        catch (COMException)
+        {
+            return null;
+        }
+
+        if (sessions.Count == 0)
+        {
+            try { return mgr.GetCurrentSession(); }
+            catch (COMException) { return null; }
+        }
 
         GlobalSystemMediaTransportControlsSession? best = null;
         int bestScore = -1;
@@ -113,7 +159,9 @@ public sealed class MediaSessionService : IMediaSessionSource
             catch (COMException) { }
         }
 
-        return best ?? mgr.GetCurrentSession();
+        if (best != null) return best;
+        try { return mgr.GetCurrentSession(); }
+        catch (COMException) { return null; }
     }
 
     private void OnMediaPropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args) =>
@@ -144,13 +192,17 @@ public sealed class MediaSessionService : IMediaSessionSource
 
     private void ScheduleMediaRead(GlobalSystemMediaTransportControlsSession session)
     {
+        CancellationTokenSource cts;
         CancellationToken token;
+        long generation;
         lock (_sessionLock)
         {
-            _debounceCts?.Cancel();
-            _debounceCts?.Dispose();
-            _debounceCts = new CancellationTokenSource();
-            token = _debounceCts.Token;
+            if (_disposed) return;
+            try { _debounceCts?.Cancel(); } catch (ObjectDisposedException) { }
+            cts = new CancellationTokenSource();
+            _debounceCts = cts;
+            token = cts.Token;
+            generation = _sessionGeneration;
         }
 
         _ = Task.Run(async () =>
@@ -175,6 +227,9 @@ public sealed class MediaSessionService : IMediaSessionSource
                 bool emit;
                 lock (_sessionLock)
                 {
+                    if (_disposed || generation != _sessionGeneration || !ReferenceEquals(session, _activeSession))
+                        return;
+
                     bool newKey = track.NormalizedKey != _lastTrackKey;
                     emit = newKey || (!_hasThumbnailForCurrentTrack && thumb != null);
                     if (newKey)
@@ -193,6 +248,10 @@ public sealed class MediaSessionService : IMediaSessionSource
             }
             catch (OperationCanceledException) { }
             catch (COMException) { }
+            finally
+            {
+                cts.Dispose();
+            }
         }, token);
     }
 
@@ -226,18 +285,28 @@ public sealed class MediaSessionService : IMediaSessionSource
     {
         lock (_sessionLock)
         {
-            _debounceCts?.Cancel();
-            _debounceCts?.Dispose();
+            _disposed = true;
+            _sessionGeneration++;
+            try { _debounceCts?.Cancel(); } catch (ObjectDisposedException) { }
             if (_manager != null)
             {
-                _manager.CurrentSessionChanged -= OnSessionsChanged;
-                _manager.SessionsChanged -= OnSessionsChanged;
+                try
+                {
+                    _manager.CurrentSessionChanged -= OnSessionsChanged;
+                    _manager.SessionsChanged -= OnSessionsChanged;
+                }
+                catch (COMException) { }
+                _manager = null;
             }
             if (_activeSession != null)
             {
-                _activeSession.MediaPropertiesChanged -= OnMediaPropertiesChanged;
-                _activeSession.PlaybackInfoChanged -= OnPlaybackInfoChanged;
-                _activeSession.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
+                try
+                {
+                    _activeSession.MediaPropertiesChanged -= OnMediaPropertiesChanged;
+                    _activeSession.PlaybackInfoChanged -= OnPlaybackInfoChanged;
+                    _activeSession.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
+                }
+                catch (COMException) { }
                 _activeSession = null;
             }
         }

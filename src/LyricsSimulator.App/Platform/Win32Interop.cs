@@ -1,10 +1,25 @@
 using System.Runtime.InteropServices;
-using System.Text;
+using LyricsSimulator.Core.Engine;
 
 namespace LyricsSimulator.App.Platform;
 
+internal readonly record struct HotkeyRegistrationResult(bool DragOk, int DragError, bool HideOk, int HideError)
+{
+    public bool HasConflict => !DragOk || !HideOk;
+
+    public string FormatStatus()
+    {
+        if (!HasConflict) return "Hotkeys: Ctrl+Alt+L / H ready";
+        var missing = new List<string>(2);
+        if (!DragOk) missing.Add($"Ctrl+Alt+L (err {DragError})");
+        if (!HideOk) missing.Add($"Ctrl+Alt+H (err {HideError})");
+        return $"Hotkey conflict: {string.Join(", ", missing)} — use Tray";
+    }
+}
+
 internal static partial class Win32Interop
 {
+    private const int GwlStyle = -16;
     private const int GwlExStyle = -20;
     private const nint WsExTransparent = 0x00000020;
     private const nint WsExToolWindow = 0x00000080;
@@ -26,11 +41,13 @@ internal static partial class Win32Interop
     private const uint VkH = 0x48;
 
     private const uint MonitorDefaultToNearest = 0x00000002;
+    private const int DwmwaExtendedFrameBounds = 9;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect
     {
         public int Left, Top, Right, Bottom;
+        public ScreenRect ToScreenRect() => new(Left, Top, Right, Bottom);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -68,7 +85,14 @@ internal static partial class Win32Interop
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsZoomed(nint hWnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetWindowRect(nint hWnd, out Rect lpRect);
+
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmGetWindowAttribute(nint hwnd, int dwAttribute, out Rect pvAttribute, int cbAttribute);
 
     [LibraryImport("user32.dll")]
     private static partial nint MonitorFromWindow(nint hwnd, uint dwFlags);
@@ -77,8 +101,8 @@ internal static partial class Win32Interop
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetMonitorInfo(nint hMonitor, ref MonitorInfo lpmi);
 
-    [DllImport("user32.dll", EntryPoint = "GetClassNameW", CharSet = CharSet.Unicode)]
-    private static extern int GetClassName(nint hWnd, StringBuilder lpClassName, int nMaxCount);
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW")]
+    private static unsafe partial int GetClassName(nint hWnd, char* lpClassName, int nMaxCount);
 
     public static void ApplyOverlayStyle(nint hwnd, bool clickThrough)
     {
@@ -94,52 +118,65 @@ internal static partial class Win32Interop
         SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
     }
 
-    public static (bool DragOk, bool HideOk) RegisterOverlayHotkeys(nint hwnd)
+    public static HotkeyRegistrationResult RegisterOverlayHotkeys(nint hwnd)
     {
-        if (hwnd == 0) return (false, false);
+        if (hwnd == 0) return default;
         bool drag = RegisterHotKey(hwnd, HotkeyDragId, ModControl | ModAlt, VkL);
+        int dragErr = drag ? 0 : Marshal.GetLastPInvokeError();
         bool hide = RegisterHotKey(hwnd, HotkeyHideId, ModControl | ModAlt, VkH);
-        return (drag, hide);
+        int hideErr = hide ? 0 : Marshal.GetLastPInvokeError();
+        return new(drag, dragErr, hide, hideErr);
     }
 
-    public static void UnregisterOverlayHotkeys(nint hwnd)
+    public static void UnregisterOverlayHotkeys(nint hwnd, HotkeyRegistrationResult owned)
     {
         if (hwnd == 0) return;
-        UnregisterHotKey(hwnd, HotkeyDragId);
-        UnregisterHotKey(hwnd, HotkeyHideId);
+        if (owned.DragOk) UnregisterHotKey(hwnd, HotkeyDragId);
+        if (owned.HideOk) UnregisterHotKey(hwnd, HotkeyHideId);
     }
 
     /// <summary>
-    /// Detects exclusive Direct3D fullscreen (QUNS 3/4) AND borderless fullscreen foreground apps.
+    /// Detects exclusive Direct3D fullscreen (QUNS 3/4) and true borderless fullscreen apps, ignoring maximized windows.
     /// </summary>
-    public static bool IsFullscreenAppActive(nint ownOverlayHwnd = 0, nint ownSettingsHwnd = 0)
+    public static unsafe bool IsFullscreenAppActive(nint ownOverlayHwnd = 0, nint ownSettingsHwnd = 0)
     {
         try
         {
-            if (SHQueryUserNotificationState(out int state) == 0 && state is 3 or 4)
-                return true;
+            bool qunsFs = SHQueryUserNotificationState(out int state) == 0 && state is 3 or 4;
+            if (qunsFs) return true;
 
             nint fg = GetForegroundWindow();
             if (fg == 0 || fg == ownOverlayHwnd || fg == ownSettingsHwnd) return false;
 
-            var cls = new StringBuilder(64);
-            if (GetClassName(fg, cls, cls.Capacity) > 0)
-            {
-                string className = cls.ToString();
-                if (className is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Windows.UI.Core.CoreWindow")
-                    return false;
-            }
+            char* clsBuf = stackalloc char[64];
+            int clsLen = GetClassName(fg, clsBuf, 64);
+            string className = clsLen > 0 ? new string(clsBuf, 0, clsLen) : string.Empty;
+
+            nint style = GetWindowLongPtr(fg, GwlStyle);
+            nint exStyle = GetWindowLongPtr(fg, GwlExStyle);
+            bool isZoomed = IsZoomed(fg);
 
             if (!GetWindowRect(fg, out Rect winRect)) return false;
+            Rect extRect = DwmGetWindowAttribute(fg, DwmwaExtendedFrameBounds, out Rect dwmRect, Marshal.SizeOf<Rect>()) == 0
+                ? dwmRect
+                : default;
+
             nint mon = MonitorFromWindow(fg, MonitorDefaultToNearest);
             if (mon == 0) return false;
 
             var mi = new MonitorInfo { cbSize = (uint)Marshal.SizeOf<MonitorInfo>() };
             if (!GetMonitorInfo(mon, ref mi)) return false;
 
-            var m = mi.rcMonitor;
-            return winRect.Left <= m.Left && winRect.Top <= m.Top &&
-                   winRect.Right >= m.Right && winRect.Bottom >= m.Bottom;
+            return FullscreenClassifier.IsFullscreenAppActive(
+                false,
+                className,
+                style,
+                exStyle,
+                isZoomed,
+                winRect.ToScreenRect(),
+                extRect.ToScreenRect(),
+                mi.rcMonitor.ToScreenRect(),
+                mi.rcWork.ToScreenRect());
         }
         catch
         {

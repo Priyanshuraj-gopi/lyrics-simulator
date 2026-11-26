@@ -28,12 +28,16 @@ public partial class App : Application
     private DispatcherTimer? _renderTimer;
     private DispatcherTimer? _fullscreenTimer;
     private CancellationTokenSource? _lyricsCts;
+    private readonly FetchCoordinator _fetchCoordinator = new();
     private bool _fullscreenPaused;
+    private bool _shuttingDown;
 
-    private TrackInfo _currentTrack;
+    private TrackInfo _currentTrack = TrackInfo.Empty;
     private double _fetchedDurationMs;
     private uint _accentArgb = StyleTheme.StudioDefault.AccentArgb;
     private bool _isInstrumental;
+    private LyricsLoadState _loadState = LyricsLoadState.Idle;
+    private string _sourceStatus = "Sample Preview";
     private IReadOnlyList<LyricLine> _activeLines = SampleLyrics.PreviewLines;
 
     public override void Initialize() => AvaloniaXamlLoader.Load(this);
@@ -49,11 +53,14 @@ public partial class App : Application
             _overlay.BindSettings(_settings);
             _overlay.LockToggled += ToggleDragMode;
             _overlay.HideRequested += ToggleOverlayVisibility;
+            _overlay.CycleStyleRequested += CycleStyle;
+            _overlay.RecenterRequested += ResetOverlayPosition;
             _overlay.OffsetNudged += delta =>
             {
                 _settings.GlobalOffsetMs += delta;
                 SettingsStore.Save(_settings);
                 _overlay.UpdateOffsetText();
+                _settingsWindow?.SyncOffsetReadout();
                 TickRender();
             };
 
@@ -72,6 +79,8 @@ public partial class App : Application
                 _overlay.Opacity = 1;
             }
             _overlay.SetLocked(_settings.OverlayLocked);
+            if (_tray != null && _overlay.HotkeyStatus.HasConflict)
+                _tray.ToolTipText = $"Lyrics Simulator — {_overlay.HotkeyStatus.FormatStatus()}";
 
             _renderTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(_settings.MaxFps <= 30 ? 33 : 16) };
             _renderTimer.Tick += (_, _) => TickRender();
@@ -91,10 +100,11 @@ public partial class App : Application
             _overlay.Screens.Changed += (_, _) => _overlay.ClampToVisibleScreen();
             desktop.Exit += (_, _) =>
             {
+                _shuttingDown = true;
+                _fetchCoordinator.Invalidate();
                 _renderTimer?.Stop();
                 _fullscreenTimer?.Stop();
-                _lyricsCts?.Cancel();
-                _lyricsCts?.Dispose();
+                try { _lyricsCts?.Cancel(); } catch (ObjectDisposedException) { }
                 _media?.Dispose();
                 _tray?.Dispose();
                 _settingsWindow?.Close();
@@ -130,13 +140,7 @@ public partial class App : Application
         var stylesRoot = new NativeMenuItem("Visual Style") { Menu = styleMenu };
 
         var resetPos = new NativeMenuItem("Reset Position to Primary");
-        resetPos.Click += (_, _) =>
-        {
-            _settings.OverlayX = -1;
-            _settings.OverlayY = -1;
-            SettingsStore.Save(_settings);
-            _overlay?.ClampToVisibleScreen();
-        };
+        resetPos.Click += (_, _) => ResetOverlayPosition();
 
         var reloadItem = new NativeMenuItem("Reload Current Lyrics");
         reloadItem.Click += (_, _) => _ = FetchLyricsForCurrentTrackAsync(bypassCache: true);
@@ -183,13 +187,38 @@ public partial class App : Application
         foreach (var kv in _styleMenuItems)
             kv.Value.IsChecked = string.Equals(kv.Key, styleId, StringComparison.OrdinalIgnoreCase);
         SettingsStore.Save(_settings);
+        _overlay?.UpdateStyleLabel(RendererRegistry.GetById(styleId).DisplayName);
         _settingsWindow?.SyncSelectedStyle(styleId);
         TickRender();
     }
 
+    private void CycleStyle()
+    {
+        var all = RendererRegistry.All;
+        int cur = 0;
+        for (int i = 0; i < all.Count; i++)
+        {
+            if (string.Equals(all[i].Id, _settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase))
+            {
+                cur = i;
+                break;
+            }
+        }
+        SelectStyle(all[(cur + 1) % all.Count].Id);
+    }
+
+    private void ResetOverlayPosition()
+    {
+        _settings.HasCustomPosition = false;
+        _settings.OverlayX = -1;
+        _settings.OverlayY = -1;
+        SettingsStore.Save(_settings);
+        _overlay?.ClampToVisibleScreen();
+    }
+
     private void CheckFullscreenState()
     {
-        if (!_settings.HideInFullscreen || !_settings.OverlayVisible || _overlay == null) return;
+        if (_shuttingDown || !_settings.HideInFullscreen || !_settings.OverlayVisible || _overlay == null) return;
         nint settingsHwnd = _settingsWindow?.TryGetPlatformHandle()?.Handle ?? 0;
         bool fs = Win32Interop.IsFullscreenAppActive(_overlay.Hwnd, settingsHwnd);
 
@@ -201,17 +230,26 @@ public partial class App : Application
         }
         else if (!fs && _fullscreenPaused)
         {
-            _fullscreenPaused = false;
-            _overlay.Show();
-            if (_clock.IsPlaying || !_settings.OverlayLocked) _renderTimer?.Start();
-            TickRender();
+            ResumeFromFullscreenPause();
         }
+    }
+
+    private void ResumeFromFullscreenPause()
+    {
+        _fullscreenPaused = false;
+        if (_shuttingDown || !_settings.OverlayVisible || _overlay == null) return;
+        _overlay.Show();
+        _overlay.SetLocked(_settings.OverlayLocked);
+        if ((_clock.IsPlaying || !_settings.OverlayLocked) && _renderTimer is { IsEnabled: false })
+            _renderTimer.Start();
+        TickRender();
     }
 
     private void OnTrackChanged(TrackInfo track)
     {
         Dispatcher.UIThread.Post(() =>
         {
+            if (_shuttingDown) return;
             bool trackSwitched = track.NormalizedKey != _currentTrack.NormalizedKey;
             _currentTrack = track;
             string label = track.IsEmpty ? "Idle — No active media" : $"{track.Artist} — {track.Title}";
@@ -220,11 +258,15 @@ public partial class App : Application
 
             if (trackSwitched)
             {
+                _fetchCoordinator.Invalidate();
+                try { _lyricsCts?.Cancel(); } catch (ObjectDisposedException) { }
                 _clock.Reset();
                 _fetchedDurationMs = track.DurationMs;
                 _isInstrumental = false;
                 _accentArgb = StyleTheme.StudioDefault.AccentArgb;
                 _activeLines = track.IsEmpty ? SampleLyrics.PreviewLines : [];
+                _loadState = track.IsEmpty ? LyricsLoadState.Idle : LyricsLoadState.Searching;
+                _sourceStatus = track.IsEmpty ? "Sample Preview" : $"{label} — Searching...";
                 if (!track.IsEmpty)
                     _ = FetchLyricsForCurrentTrackAsync(bypassCache: false);
             }
@@ -232,7 +274,7 @@ public partial class App : Application
             if (track.ThumbnailBytes is { Length: > 0 } thumb && _settings.UseAlbumPalette)
                 _ = ExtractPaletteAsync(track.NormalizedKey, thumb);
 
-            _settingsWindow?.UpdateActiveSource(track.IsEmpty ? "Sample Preview" : label, _activeLines, _accentArgb, _isInstrumental);
+            _settingsWindow?.UpdateActiveSource(_sourceStatus, _activeLines, _accentArgb, _isInstrumental, _loadState, _currentTrack.Title);
             TickRender();
         });
     }
@@ -242,13 +284,9 @@ public partial class App : Application
         uint extracted = await Task.Run(() => AlbumPalette.ExtractAccentArgb(thumbBytes, StyleTheme.StudioDefault.AccentArgb));
         Dispatcher.UIThread.Post(() =>
         {
-            if (trackKey != _currentTrack.NormalizedKey) return;
+            if (_shuttingDown || trackKey != _currentTrack.NormalizedKey) return;
             _accentArgb = extracted;
-            _settingsWindow?.UpdateActiveSource(
-                _currentTrack.IsEmpty ? "Sample Preview" : $"{_currentTrack.Artist} — {_currentTrack.Title}",
-                _activeLines,
-                _accentArgb,
-                _isInstrumental);
+            _settingsWindow?.UpdateActiveSource(_sourceStatus, _activeLines, _accentArgb, _isInstrumental, _loadState, _currentTrack.Title);
             TickRender();
         });
     }
@@ -256,50 +294,82 @@ public partial class App : Application
     private async Task FetchLyricsForCurrentTrackAsync(bool bypassCache)
     {
         var track = _currentTrack;
-        if (track.IsEmpty) return;
+        if (track.IsEmpty)
+        {
+            _sourceStatus = "Idle — No active media (Sample preview)";
+            _settingsWindow?.UpdateActiveSource(_sourceStatus, _activeLines, _accentArgb, _isInstrumental, LyricsLoadState.Idle);
+            return;
+        }
 
-        _lyricsCts?.Cancel();
-        _lyricsCts?.Dispose();
-        _lyricsCts = new CancellationTokenSource();
-        var token = _lyricsCts.Token;
+        long gen = _fetchCoordinator.BeginFetch();
+        var prevCts = _lyricsCts;
+        var cts = new CancellationTokenSource();
+        _lyricsCts = cts;
+        try { prevCts?.Cancel(); } catch (ObjectDisposedException) { }
+        var token = cts.Token;
+
+        _loadState = LyricsLoadState.Searching;
+        _sourceStatus = $"{track.Artist} — {track.Title} — Searching...";
+        _settingsWindow?.UpdateActiveSource(_sourceStatus, _activeLines, _accentArgb, _isInstrumental, _loadState, track.Title);
+        TickRender();
 
         try
         {
-            var doc = await _lyricsService.GetLyricsAsync(track, bypassCache, _settings.EnableNetEaseFallback, token);
-            if (token.IsCancellationRequested || track.NormalizedKey != _currentTrack.NormalizedKey) return;
+            var (doc, outcomeState) = await _lyricsService.GetLyricsWithStateAsync(track, bypassCache, _settings.EnableNetEaseFallback, token);
+            if (_shuttingDown || !_fetchCoordinator.ShouldApplyCompletion(gen, track.NormalizedKey, _currentTrack.NormalizedKey, token.IsCancellationRequested))
+                return;
 
             Dispatcher.UIThread.Post(() =>
             {
-                _isInstrumental = doc?.IsInstrumental ?? false;
+                if (_shuttingDown || !_fetchCoordinator.ShouldApplyCompletion(gen, track.NormalizedKey, _currentTrack.NormalizedKey, token.IsCancellationRequested))
+                    return;
+
+                _isInstrumental = doc?.IsInstrumental ?? (outcomeState == LyricsLoadState.Instrumental);
+                _loadState = outcomeState;
                 _activeLines = doc?.Lines ?? [];
-                string status = doc == null
-                    ? $"{track.Artist} — {track.Title} (No lyrics)"
-                    : $"{track.Artist} — {track.Title} [{doc.Source}]";
-                _settingsWindow?.UpdateActiveSource(status, _activeLines, _accentArgb, _isInstrumental);
+                _sourceStatus = doc != null
+                    ? $"{track.Artist} — {track.Title} [{doc.Source}]"
+                    : outcomeState == LyricsLoadState.Failed
+                        ? $"{track.Artist} — {track.Title} (Fetch failed)"
+                        : $"{track.Artist} — {track.Title} (No lyrics found)";
+                _settingsWindow?.UpdateActiveSource(_sourceStatus, _activeLines, _accentArgb, _isInstrumental, _loadState, track.Title);
                 TickRender();
             });
         }
         catch (OperationCanceledException) { }
+        finally
+        {
+            if (ReferenceEquals(_lyricsCts, cts))
+                _lyricsCts = null;
+            cts.Dispose();
+        }
     }
 
     private void OnPlaybackUpdated(bool isPlaying, double posMs, double durMs, DateTimeOffset updated, double playbackRate)
     {
         Dispatcher.UIThread.Post(() =>
         {
+            if (_shuttingDown) return;
             _clock.UpdateFromMedia(isPlaying, posMs, durMs, updated, playbackRate);
 
-            // Re-fetch once with exact duration if initial MediaPropertiesChanged arrived before TimelineProperties
+            // Re-fetch once with exact duration only if lyrics are not yet resolved or missed with durMs == 0
             if (!_currentTrack.IsEmpty && _fetchedDurationMs <= 0 && durMs > 1000)
             {
+                bool shouldRefetch = FetchCoordinator.ShouldRefetchForLateDuration(_fetchedDurationMs, durMs, _loadState);
                 _fetchedDurationMs = durMs;
                 _currentTrack = _currentTrack with { DurationMs = durMs };
-                _ = FetchLyricsForCurrentTrackAsync(bypassCache: false);
+                if (shouldRefetch)
+                    _ = FetchLyricsForCurrentTrackAsync(bypassCache: false);
             }
 
             if (isPlaying && _settings.OverlayVisible && !_fullscreenPaused)
-                _renderTimer?.Start();
+            {
+                if (_renderTimer is { IsEnabled: false }) _renderTimer.Start();
+            }
             else if (_settings.OverlayLocked)
+            {
                 _renderTimer?.Stop();
+            }
 
             TickRender();
         });
@@ -307,7 +377,7 @@ public partial class App : Application
 
     private void TickRender()
     {
-        if (_overlay == null || !_overlay.IsVisible || _fullscreenPaused) return;
+        if (_shuttingDown || _overlay == null || !_overlay.IsVisible || _fullscreenPaused) return;
 
         double pos = _clock.GetPositionMs(_settings.GlobalOffsetMs);
         var frame = SampleLyrics.EvaluateAt(pos, _clock.IsPlaying, _activeLines) with
@@ -315,7 +385,8 @@ public partial class App : Application
             TrackTitle = _currentTrack.Title,
             Artist = _currentTrack.Artist,
             DurationMs = _clock.DurationMs > 0 ? _clock.DurationMs : 10200,
-            IsInstrumental = _isInstrumental
+            IsInstrumental = _isInstrumental,
+            LoadState = _currentTrack.IsEmpty ? LyricsLoadState.Idle : (_activeLines.Count > 0 ? LyricsLoadState.Ready : _loadState)
         };
 
         var renderer = RendererRegistry.GetById(_settings.ActiveStyleId);
@@ -335,19 +406,19 @@ public partial class App : Application
             _renderTimer.Interval = TimeSpan.FromMilliseconds(_settings.MaxFps <= 30 ? 33 : 16);
 
         if (_settings.HideInFullscreen && _settings.OverlayVisible)
-            _fullscreenTimer?.Start();
+        {
+            if (_fullscreenTimer is { IsEnabled: false }) _fullscreenTimer.Start();
+        }
         else
         {
             _fullscreenTimer?.Stop();
-            if (_fullscreenPaused && _settings.OverlayVisible)
-            {
-                _fullscreenPaused = false;
-                _overlay?.Show();
-            }
+            if (_fullscreenPaused)
+                ResumeFromFullscreenPause();
         }
 
         foreach (var kv in _styleMenuItems)
             kv.Value.IsChecked = string.Equals(kv.Key, _settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase);
+        _overlay?.UpdateStyleLabel(RendererRegistry.GetById(_settings.ActiveStyleId).DisplayName);
 
         TickRender();
     }
@@ -358,8 +429,15 @@ public partial class App : Application
         _settings.OverlayLocked = !_settings.OverlayLocked;
         SettingsStore.Save(_settings);
         _overlay.SetLocked(_settings.OverlayLocked);
-        if (!_settings.OverlayLocked) _renderTimer?.Start();
-        else if (!_clock.IsPlaying) _renderTimer?.Stop();
+        _settingsWindow?.SyncDragModeState(_settings.OverlayLocked, _overlay.HotkeyStatus);
+        if (!_settings.OverlayLocked)
+        {
+            if (_renderTimer is { IsEnabled: false }) _renderTimer.Start();
+        }
+        else if (!_clock.IsPlaying)
+        {
+            _renderTimer?.Stop();
+        }
     }
 
     private void ToggleOverlayVisibility()
@@ -369,11 +447,8 @@ public partial class App : Application
         SettingsStore.Save(_settings);
         if (_settings.OverlayVisible)
         {
-            _fullscreenPaused = false;
-            _overlay.Show();
-            if (_settings.HideInFullscreen) _fullscreenTimer?.Start();
-            if (_clock.IsPlaying) _renderTimer?.Start();
-            TickRender();
+            ResumeFromFullscreenPause();
+            if (_settings.HideInFullscreen && _fullscreenTimer is { IsEnabled: false }) _fullscreenTimer.Start();
         }
         else
         {
@@ -381,6 +456,7 @@ public partial class App : Application
             _overlay.Hide();
             _renderTimer?.Stop();
         }
+        _settingsWindow?.SyncVisibilityState(_settings.OverlayVisible);
     }
 
     private void OpenSettings()
@@ -391,10 +467,14 @@ public partial class App : Application
             return;
         }
         _settingsWindow = new SettingsWindow(_settings) { Icon = _tray?.Icon };
-        string label = _currentTrack.IsEmpty ? "Sample Preview" : $"{_currentTrack.Artist} — {_currentTrack.Title}";
-        _settingsWindow.UpdateActiveSource(label, _activeLines, _accentArgb, _isInstrumental);
+        _settingsWindow.UpdateActiveSource(_sourceStatus, _activeLines, _accentArgb, _isInstrumental, _loadState, _currentTrack.Title);
+        _settingsWindow.SyncVisibilityState(_settings.OverlayVisible);
+        if (_overlay != null)
+            _settingsWindow.SyncDragModeState(_settings.OverlayLocked, _overlay.HotkeyStatus);
         _settingsWindow.SettingsChanged += ApplyUpdatedSettings;
         _settingsWindow.DragModeRequested += ToggleDragMode;
+        _settingsWindow.VisibilityToggleRequested += ToggleOverlayVisibility;
+        _settingsWindow.ResetPositionRequested += ResetOverlayPosition;
         _settingsWindow.ReloadLyricsRequested += () => _ = FetchLyricsForCurrentTrackAsync(bypassCache: true);
         _settingsWindow.PaletteToggleRequested += () =>
         {
