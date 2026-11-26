@@ -72,7 +72,7 @@
         </Border>
       </Grid>
 
-      <Border Grid.Row="1" Background="#7A0B0C0E" BorderBrush="#2AFFFFFF" BorderThickness="1" CornerRadius="14" Padding="8">
+      <Border x:Name="PreviewStageBorder" Grid.Row="1" Background="#7A0B0C0E" BorderBrush="#2AFFFFFF" BorderThickness="1" CornerRadius="14" Padding="8">
         <ui:LyricCanvasControl x:Name="PreviewCanvas" />
       </Border>
 

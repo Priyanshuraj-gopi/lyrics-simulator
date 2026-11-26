@@ -10,6 +10,7 @@ public sealed class BranchesRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
+        scratch.BeginFrame(in frame, in theme);
         var rect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
         FisheyeRenderer.DrawCardSurface(canvas, size, theme.BackdropOpacity, 16f, scratch);
 
@@ -17,12 +18,16 @@ public sealed class BranchesRenderer : ILyricRenderer
             return;
 
         int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
+        float settle = Math.Clamp(1f - Math.Abs(active - scratch.SmoothLine), 0f, 1f);
+        float ease = FisheyeRenderer.EaseOutCubic(settle);
+        float fade = 0.25f + 0.75f * ease;
+
         var line = frame.Lines[active];
         float trunkY = size.Height * 0.5f;
         float maxW = Math.Max(100f, size.Width - 56f);
         bool outline = theme.BackdropOpacity < 0.55f;
 
-        var accent = new SKColor(theme.AccentArgb);
+        var accent = new SKColor(scratch.SmoothAccentArgb);
         var primary = new SKColor(theme.TextPrimaryArgb);
         var muted = new SKColor(theme.TextMutedArgb);
 
@@ -68,8 +73,10 @@ public sealed class BranchesRenderer : ILyricRenderer
 
             uint h = (uint)(active * 73856093 ^ w * 19349663);
             int dir = (h & 1) == 0 ? -1 : 1;
-            float reach = 20f + ((h >> 3) % (uint)Math.Max(14, (int)maxReach - 18));
-            float sway = (int)((h >> 9) % 41u) - 20;
+            float baseReach = 20f + ((h >> 3) % (uint)Math.Max(14, (int)maxReach - 18));
+            float reach = baseReach * (0.45f + 0.55f * ease);
+            float breeze = MathF.Sin(scratch.SmoothTimeSec * 1.5f + w * 0.85f) * 3.5f;
+            float sway = ((int)((h >> 9) % 41u) - 20) + breeze;
             float minTipX = 24f + halfW;
             float branchTipX = Math.Clamp(trunkX + sway, minTipX, Math.Max(minTipX, size.Width - minTipX));
             float branchTipY = trunkY + dir * reach;
@@ -81,17 +88,17 @@ public sealed class BranchesRenderer : ILyricRenderer
             scratch.Path.MoveTo(trunkX, trunkY);
             scratch.Path.CubicTo(trunkX, trunkY + dir * reach * 0.45f, branchTipX - sway * 0.3f, branchTipY - dir * 8f, branchTipX, branchTipY);
 
-            scratch.StrokePaint.Color = isCurrent ? accent : FisheyeRenderer.WithAlpha(lit ? primary : muted, lit ? 0.65f : 0.32f);
+            scratch.StrokePaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : (lit ? primary : muted), (isCurrent ? 1f : (lit ? 0.65f : 0.32f)) * fade);
             scratch.StrokePaint.StrokeWidth = isCurrent ? 2.1f : 1.1f;
             canvas.DrawPath(scratch.Path, scratch.StrokePaint);
 
             // Root node on horizontal centerline trunk
-            scratch.FillPaint.Color = isCurrent ? accent : FisheyeRenderer.WithAlpha(muted, lit ? 0.75f : 0.35f);
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : muted, (isCurrent ? 1f : (lit ? 0.75f : 0.35f)) * fade);
             canvas.DrawCircle(trunkX, trunkY, isCurrent ? 4.2f : 2.4f, scratch.FillPaint);
 
             float labelY = dir < 0 ? branchTipY - 6f : branchTipY + fontSize * 0.85f;
             labelY = Math.Clamp(labelY, 22f, size.Height - 14f);
-            scratch.FillPaint.Color = isCurrent ? accent : (lit ? primary : FisheyeRenderer.WithAlpha(muted, 0.52f));
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : (lit ? primary : muted), (isCurrent ? 1f : (lit ? 1f : 0.52f)) * fade);
             scratch.DrawTextWithFallback(canvas, word.Text, branchTipX, labelY, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, outline);
 
             cursorX += wordW + (word.TrailingSpace ? spaceW : 0f);

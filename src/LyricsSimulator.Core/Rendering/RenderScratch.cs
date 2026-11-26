@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using LyricsSimulator.Core.Models;
@@ -41,7 +42,7 @@ public sealed class RenderScratch : IDisposable
             "Inter",
             "SF Pro Display"),
         28f)
-    { Subpixel = true };
+    { Subpixel = true, Hinting = SKFontHinting.Slight, Edging = SKFontEdging.SubpixelAntialias };
 
     public SKFont MonoFont { get; } = new(
         CreatePreferredTypeface(
@@ -198,6 +199,87 @@ public sealed class RenderScratch : IDisposable
 
         _codepointCache[key] = primary;
         return primary;
+    }
+
+    private bool _animInit;
+    private long _lastAnimTicks;
+    private double _lastRawPosMs;
+    private int _lastRawLine = -1;
+    private int _lastLineCount = -1;
+
+    public float SmoothLine { get; private set; }
+    public float SmoothWord { get; private set; }
+    public float SmoothTimeSec { get; private set; }
+    public uint SmoothAccentArgb { get; private set; } = 0xFFE5A93C;
+    public uint SmoothBackdropArgb { get; private set; } = 0xFF101218;
+
+    public void BeginFrame(in LyricFrame frame, in StyleTheme theme)
+    {
+        long now = Stopwatch.GetTimestamp();
+        float dt = _animInit
+            ? (float)Math.Clamp((now - _lastAnimTicks) / (double)Stopwatch.Frequency, 0.0005, 0.05)
+            : 0.016f;
+        _lastAnimTicks = now;
+
+        float targetLine = frame.Lines.Count > 0 ? Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1) : 0f;
+        float targetWord = Math.Max(0f, frame.ActiveWordIndex + frame.ActiveWordProgress);
+
+        bool seekOrSwitch = !_animInit
+            || _lastLineCount != frame.Lines.Count
+            || frame.ActiveLineIndex < 0
+            || Math.Abs(frame.PositionMs - _lastRawPosMs) > 650.0
+            || Math.Abs(targetLine - SmoothLine) > 2.5f;
+
+        if (seekOrSwitch)
+        {
+            SmoothLine = targetLine;
+            SmoothWord = targetWord;
+            SmoothTimeSec = (float)(frame.PositionMs * 0.001);
+            if (!_animInit)
+            {
+                SmoothAccentArgb = theme.AccentArgb;
+                SmoothBackdropArgb = theme.BackdropArgb;
+            }
+            else
+            {
+                float cRate = 1f - MathF.Exp(-6f * dt);
+                SmoothAccentArgb = LerpArgb(SmoothAccentArgb, theme.AccentArgb, cRate);
+                SmoothBackdropArgb = LerpArgb(SmoothBackdropArgb, theme.BackdropArgb, cRate);
+            }
+            _animInit = true;
+        }
+        else
+        {
+            SmoothLine += (targetLine - SmoothLine) * (1f - MathF.Exp(-11f * dt));
+            if (Math.Abs(targetLine - SmoothLine) < 0.001f) SmoothLine = targetLine;
+
+            // Snap word cursor when advancing to a new active line so lens glides smoothly forward
+            if (_lastRawLine != frame.ActiveLineIndex)
+                SmoothWord = targetWord;
+            else
+                SmoothWord += (targetWord - SmoothWord) * (1f - MathF.Exp(-18f * dt));
+
+            if (frame.IsPlaying) SmoothTimeSec += dt;
+
+            float colorAlpha = 1f - MathF.Exp(-5.5f * dt);
+            SmoothAccentArgb = LerpArgb(SmoothAccentArgb, theme.AccentArgb, colorAlpha);
+            SmoothBackdropArgb = LerpArgb(SmoothBackdropArgb, theme.BackdropArgb, colorAlpha);
+        }
+
+        _lastRawPosMs = frame.PositionMs;
+        _lastRawLine = frame.ActiveLineIndex;
+        _lastLineCount = frame.Lines.Count;
+    }
+
+    internal static uint LerpArgb(uint from, uint to, float t)
+    {
+        if (from == to || t >= 0.999f) return to;
+        t = Math.Clamp(t, 0f, 1f);
+        byte a = (byte)(((from >> 24) & 0xFF) + (((int)((to >> 24) & 0xFF) - (int)((from >> 24) & 0xFF)) * t));
+        byte r = (byte)(((from >> 16) & 0xFF) + (((int)((to >> 16) & 0xFF) - (int)((from >> 16) & 0xFF)) * t));
+        byte g = (byte)(((from >> 8) & 0xFF) + (((int)((to >> 8) & 0xFF) - (int)((from >> 8) & 0xFF)) * t));
+        byte b = (byte)((from & 0xFF) + (((int)(to & 0xFF) - (int)(from & 0xFF)) * t));
+        return ((uint)a << 24) | ((uint)r << 16) | ((uint)g << 8) | b;
     }
 
     public void Dispose()

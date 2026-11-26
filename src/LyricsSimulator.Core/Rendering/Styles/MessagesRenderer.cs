@@ -10,7 +10,8 @@ public sealed class MessagesRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
-        FisheyeRenderer.DrawCardSurface(canvas, size, theme.BackdropOpacity * 0.65f, 16f, scratch);
+        scratch.BeginFrame(in frame, in theme);
+        FisheyeRenderer.DrawCardSurface(canvas, size, theme.BackdropOpacity * 0.72f, 16f, scratch);
 
         if (FisheyeRenderer.ShouldDrawIntroOrEmpty(in frame, canvas, size, in theme, scratch))
             return;
@@ -18,6 +19,10 @@ public sealed class MessagesRenderer : ILyricRenderer
         int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
         int first = Math.Max(0, active - 2);
         int visibleCount = active - first + 1; // Up to last 3 messages ending with active line
+
+        float enter = Math.Clamp(1f - Math.Abs(active - scratch.SmoothLine), 0f, 1f);
+        float easedEnter = FisheyeRenderer.EaseOutCubic(enter);
+        float slideY = (1f - easedEnter) * 26f;
 
         var cardClip = new SKRect(8, 8, size.Width - 8, size.Height - 8);
         canvas.Save();
@@ -43,8 +48,9 @@ public sealed class MessagesRenderer : ILyricRenderer
             stackH += boxH[s] + (s > 0 ? rowGap : 0f);
         }
 
-        float curY = Math.Max(14f, (size.Height - stackH) * 0.5f - (active + 1 < frame.Lines.Count ? 6f : 0f));
-        var accent = new SKColor(theme.AccentArgb);
+        float curY = Math.Max(14f, (size.Height - stackH) * 0.5f - (active + 1 < frame.Lines.Count ? 6f : 0f)) + slideY;
+        var accent = new SKColor(scratch.SmoothAccentArgb);
+        var bd = new SKColor(scratch.SmoothBackdropArgb);
 
         for (int s = 0; s < visibleCount; s++)
         {
@@ -52,7 +58,7 @@ public sealed class MessagesRenderer : ILyricRenderer
             var msgLine = frame.Lines[idx];
             bool isLive = idx == active;
             int age = active - idx;
-            float ageAlpha = age switch { 0 => 1.0f, 1 => 0.72f, _ => 0.44f };
+            float ageAlpha = (age switch { 0 => 0.45f + 0.55f * easedEnter, 1 => 0.72f, _ => 0.44f });
 
             scratch.DisplayFont.Size = fontSizes[s];
             float textW = Math.Min(maxTextW, scratch.MeasureTextWithFallback(msgLine.Text, scratch.DisplayFont));
@@ -63,12 +69,12 @@ public sealed class MessagesRenderer : ILyricRenderer
 
             byte fillAlpha = (byte)Math.Clamp((theme.BackdropOpacity * 170f + 95f) * ageAlpha, 75, 225);
             scratch.FillPaint.Color = alignRight
-                ? new SKColor(28, 32, 42, fillAlpha)
-                : new SKColor(18, 20, 26, fillAlpha);
+                ? new SKColor((byte)Math.Min(255, bd.Red + 16), (byte)Math.Min(255, bd.Green + 18), (byte)Math.Min(255, bd.Blue + 24), fillAlpha)
+                : new SKColor(bd.Red, bd.Green, bd.Blue, fillAlpha);
             canvas.DrawRoundRect(rect, 12f, 12f, scratch.FillPaint);
 
             scratch.StrokePaint.Color = isLive
-                ? FisheyeRenderer.WithAlpha(accent, 0.85f)
+                ? FisheyeRenderer.WithAlpha(accent, 0.85f * ageAlpha)
                 : new SKColor(255, 255, 255, (byte)(36 * ageAlpha));
             scratch.StrokePaint.StrokeWidth = isLive ? 1.2f : 0.8f;
             canvas.DrawRoundRect(rect, 12f, 12f, scratch.StrokePaint);
@@ -76,7 +82,7 @@ public sealed class MessagesRenderer : ILyricRenderer
             if (isLive)
             {
                 float stripeX = alignRight ? rect.Right - 4f : rect.Left + 2f;
-                scratch.FillPaint.Color = accent;
+                scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(accent, ageAlpha);
                 canvas.DrawRoundRect(new SKRect(stripeX, rect.Top + 5f, stripeX + 2.5f, rect.Bottom - 5f), 1.25f, 1.25f, scratch.FillPaint);
             }
 
@@ -103,10 +109,10 @@ public sealed class MessagesRenderer : ILyricRenderer
         {
             float dotY = Math.Min(size.Height - 14f, curY + 4f);
             float dotBaseX = (active % 2 == 0) ? 28f : size.Width - 52f;
-            double phase = frame.PositionMs * 0.006;
+            float phase = scratch.SmoothTimeSec * 6f;
             for (int d = 0; d < 3; d++)
             {
-                float a = 0.25f + 0.60f * (float)Math.Max(0, Math.Sin(phase - d * 0.9));
+                float a = 0.25f + 0.60f * Math.Max(0f, MathF.Sin(phase - d * 0.9f));
                 scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(accent, a);
                 canvas.DrawCircle(dotBaseX + d * 9f, dotY, 2.2f, scratch.FillPaint);
             }

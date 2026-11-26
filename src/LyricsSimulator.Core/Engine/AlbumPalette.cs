@@ -3,24 +3,33 @@ using SkiaSharp;
 
 namespace LyricsSimulator.Core.Engine;
 
+public readonly record struct ThemePalette(uint AccentArgb, uint BackdropArgb);
+
 /// <summary>
-/// Deterministic 32x32 64-bucket histogram + 5-iteration k-means accent extractor with WCAG AA contrast clamp.
+/// Deterministic 32x32 64-bucket histogram + 5-iteration k-means accent and dynamic backdrop extractor with WCAG AA contrast clamp.
 /// </summary>
 public static class AlbumPalette
 {
     private static readonly SKColor StudioBackdrop = new(16, 17, 20);
 
-    public static uint ExtractAccentArgb(byte[]? thumbnailBytes, uint fallbackArgb = 0xFFE5A93C)
+    public static uint ExtractAccentArgb(byte[]? thumbnailBytes, uint fallbackArgb = 0xFFE5A93C) =>
+        ExtractThemePalette(thumbnailBytes, fallbackArgb, 0xFF101218).AccentArgb;
+
+    public static ThemePalette ExtractThemePalette(
+        byte[]? thumbnailBytes,
+        uint fallbackAccent = 0xFFE5A93C,
+        uint fallbackBackdrop = 0xFF101218)
     {
-        if (thumbnailBytes == null || thumbnailBytes.Length == 0) return fallbackArgb;
+        if (thumbnailBytes == null || thumbnailBytes.Length == 0)
+            return new ThemePalette(fallbackAccent, fallbackBackdrop);
 
         try
         {
             using var decoded = SKBitmap.Decode(thumbnailBytes);
-            if (decoded == null) return fallbackArgb;
+            if (decoded == null) return new ThemePalette(fallbackAccent, fallbackBackdrop);
 
             using var small = decoded.Resize(new SKImageInfo(32, 32, SKColorType.Rgba8888, SKAlphaType.Premul), SKSamplingOptions.Default);
-            if (small == null) return fallbackArgb;
+            if (small == null) return new ThemePalette(fallbackAccent, fallbackBackdrop);
 
             Span<int> counts = stackalloc int[64];
             Span<float> sumR = stackalloc float[64];
@@ -48,7 +57,7 @@ public static class AlbumPalette
                 }
             }
 
-            if (samples.Count == 0) return fallbackArgb;
+            if (samples.Count == 0) return new ThemePalette(fallbackAccent, fallbackBackdrop);
 
             // Pick top 4 deterministic bucket centroids
             var centroids = new List<(float R, float G, float B)>(4);
@@ -70,7 +79,7 @@ public static class AlbumPalette
                 centroids.Add((sumR[bestBin] / bestCount, sumG[bestBin] / bestCount, sumB[bestBin] / bestCount));
             }
 
-            if (centroids.Count == 0) return fallbackArgb;
+            if (centroids.Count == 0) return new ThemePalette(fallbackAccent, fallbackBackdrop);
 
             // 5 deterministic k-means iterations
             Span<float> cR = stackalloc float[4];
@@ -105,9 +114,11 @@ public static class AlbumPalette
                 }
             }
 
-            // Pick centroid with highest saturation * population weight
-            SKColor chosen = new(fallbackArgb);
+            // Pick accent by saturation * sqrt(pop), and backdrop by largest atmospheric cluster
+            SKColor chosen = new(fallbackAccent);
+            SKColor ambientSource = chosen;
             float bestScore = -1f;
+            int largestCluster = -1;
             for (int k = 0; k < centroids.Count; k++)
             {
                 var candidate = new SKColor((byte)centroids[k].R, (byte)centroids[k].G, (byte)centroids[k].B);
@@ -118,13 +129,23 @@ public static class AlbumPalette
                     bestScore = score;
                     chosen = candidate;
                 }
+                if (cN[k] > largestCluster)
+                {
+                    largestCluster = cN[k];
+                    ambientSource = candidate;
+                }
             }
 
-            return ClampWcagContrast(chosen, StudioBackdrop, 4.5);
+            ambientSource.ToHsl(out float bh, out float bs, out _);
+            var backdropTint = SKColor.FromHsl(bh, Math.Clamp(bs, 34f, 68f), 16f);
+            uint accentArgb = ClampWcagContrast(chosen, backdropTint, 4.5);
+            // Also ensure accent stays WCAG-safe against dark studio backdrop
+            accentArgb = ClampWcagContrast(new SKColor(accentArgb), StudioBackdrop, 4.5);
+            return new ThemePalette(accentArgb, (uint)backdropTint);
         }
         catch
         {
-            return fallbackArgb;
+            return new ThemePalette(fallbackAccent, fallbackBackdrop);
         }
     }
 

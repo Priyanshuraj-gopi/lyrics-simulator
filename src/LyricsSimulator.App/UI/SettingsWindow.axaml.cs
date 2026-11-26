@@ -21,7 +21,8 @@ public partial class SettingsWindow : Window
 {
     private readonly List<StyleCard> _styleCards;
     private readonly AppSettings _settings;
-    private readonly DispatcherTimer _previewTimer;
+    private bool _previewLoopScheduled;
+    private long _lastPreviewTicks;
     private double _previewMs = 4200;
     private bool _previewPlaying = true;
     private bool _loading = true;
@@ -30,6 +31,7 @@ public partial class SettingsWindow : Window
 
     private IReadOnlyList<LyricLine> _previewLines = SampleLyrics.PreviewLines;
     private uint _previewAccentArgb = StyleTheme.StudioDefault.AccentArgb;
+    private uint _previewBackdropArgb = StyleTheme.StudioDefault.BackdropArgb;
     private bool _previewInstrumental;
     private LyricsLoadState _previewLoadState = LyricsLoadState.Ready;
     private string _previewTitle = "Midnight City";
@@ -70,35 +72,47 @@ public partial class SettingsWindow : Window
         UpdateReadouts();
         _loading = false;
 
-        _previewTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(33) };
-        _previewTimer.Tick += (_, _) =>
-        {
-            if (_disposed || !_previewPlaying || WindowState == WindowState.Minimized) return;
-            double maxMs = _previewLines.Count > 0 ? Math.Max(2000, _previewLines[^1].EndMs) : 10200;
-            _previewMs = (_previewMs + 33) % maxMs;
-            _updatingScrub = true;
-            ScrubSlider.Maximum = maxMs;
-            ScrubSlider.Value = _previewMs;
-            _updatingScrub = false;
-            RenderPreview();
-        };
         PropertyChanged += (_, args) =>
         {
             if (_disposed || args.Property != WindowStateProperty) return;
-            if (WindowState == WindowState.Minimized)
-                _previewTimer.Stop();
-            else if (IsVisible)
+            if (WindowState != WindowState.Minimized && IsVisible)
             {
                 RenderPreview();
-                if (!_previewTimer.IsEnabled) _previewTimer.Start();
+                SchedulePreviewFrame();
             }
         };
-        Opened += (_, _) => { RenderPreview(); if (WindowState != WindowState.Minimized && !_previewTimer.IsEnabled) _previewTimer.Start(); };
-        Closed += (_, _) =>
-        {
-            _disposed = true;
-            _previewTimer.Stop();
-        };
+        Opened += (_, _) => { RenderPreview(); SchedulePreviewFrame(); };
+        Closed += (_, _) => _disposed = true;
+    }
+
+    private void SchedulePreviewFrame()
+    {
+        if (_disposed || _previewLoopScheduled || !_previewPlaying || WindowState == WindowState.Minimized || !IsVisible)
+            return;
+        _previewLoopScheduled = true;
+        _lastPreviewTicks = Stopwatch.GetTimestamp();
+        RequestAnimationFrame(OnPreviewAnimationFrame);
+    }
+
+    private void OnPreviewAnimationFrame(TimeSpan _)
+    {
+        _previewLoopScheduled = false;
+        if (_disposed || !_previewPlaying || WindowState == WindowState.Minimized || !IsVisible) return;
+
+        long now = Stopwatch.GetTimestamp();
+        double dtMs = Math.Clamp((now - _lastPreviewTicks) * 1000.0 / Stopwatch.Frequency, 1.0, 50.0);
+        _lastPreviewTicks = now;
+
+        double maxMs = _previewLines.Count > 0 ? Math.Max(2000, _previewLines[^1].EndMs) : 10200;
+        _previewMs = (_previewMs + dtMs) % maxMs;
+        _updatingScrub = true;
+        ScrubSlider.Maximum = maxMs;
+        ScrubSlider.Value = _previewMs;
+        _updatingScrub = false;
+        RenderPreview();
+
+        _previewLoopScheduled = true;
+        RequestAnimationFrame(OnPreviewAnimationFrame);
     }
 
     public void UpdateActiveSource(
@@ -107,16 +121,24 @@ public partial class SettingsWindow : Window
         uint? accentArgb = null,
         bool isInstrumental = false,
         LyricsLoadState loadState = LyricsLoadState.Ready,
-        string? trackTitle = null)
+        string? trackTitle = null,
+        uint? backdropArgb = null)
     {
         if (ActiveSourceLabel != null)
             ActiveSourceLabel.Text = label;
 
         _previewLines = liveLines is { Count: > 0 } ? liveLines : SampleLyrics.PreviewLines;
         _previewAccentArgb = accentArgb ?? StyleTheme.StudioDefault.AccentArgb;
+        _previewBackdropArgb = backdropArgb ?? StyleTheme.StudioDefault.BackdropArgb;
         _previewInstrumental = isInstrumental;
         _previewLoadState = liveLines is { Count: > 0 } ? LyricsLoadState.Ready : loadState;
         _previewTitle = string.IsNullOrWhiteSpace(trackTitle) ? "Midnight City" : trackTitle;
+
+        if (PreviewStageBorder != null)
+        {
+            uint bg = _settings.UseAlbumPalette ? _previewBackdropArgb : StyleTheme.StudioDefault.BackdropArgb;
+            PreviewStageBorder.Background = new SolidColorBrush(Color.FromArgb(0x90, (byte)((bg >> 16) & 0xFF), (byte)((bg >> 8) & 0xFF), (byte)(bg & 0xFF)));
+        }
 
         double maxMs = _previewLines.Count > 0 ? Math.Max(2000, _previewLines[^1].EndMs) : 10200;
         _updatingScrub = true;
@@ -180,9 +202,11 @@ public partial class SettingsWindow : Window
             LoadState = _previewLoadState
         };
         uint accent = _settings.UseAlbumPalette ? _previewAccentArgb : StyleTheme.StudioDefault.AccentArgb;
+        uint backdrop = _settings.UseAlbumPalette ? _previewBackdropArgb : StyleTheme.StudioDefault.BackdropArgb;
         var theme = StyleTheme.StudioDefault with
         {
             AccentArgb = accent,
+            BackdropArgb = backdrop,
             FontScale = (float)FontScaleSlider.Value,
             BackdropOpacity = (float)OpacitySlider.Value
         };
@@ -277,6 +301,7 @@ public partial class SettingsWindow : Window
     {
         _previewPlaying = !_previewPlaying;
         PreviewPlayBtn.Content = _previewPlaying ? "Pause" : "Play";
+        if (_previewPlaying) SchedulePreviewFrame();
     }
 
     private void OnOffsetEarlier(object? sender, RoutedEventArgs e) => NudgeOffset(-50);

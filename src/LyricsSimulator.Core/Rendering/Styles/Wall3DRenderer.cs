@@ -19,14 +19,16 @@ public sealed class Wall3DRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
+        scratch.BeginFrame(in frame, in theme);
         FisheyeRenderer.DrawCardSurface(canvas, size, theme.BackdropOpacity, 14f, scratch);
 
         if (FisheyeRenderer.ShouldDrawIntroOrEmpty(in frame, canvas, size, in theme, scratch))
             return;
 
         int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
+        float smoothLine = scratch.SmoothLine;
         float baseSize = 25f * theme.FontScale;
-        float drift = (float)Math.Sin(frame.PositionMs * 0.0012) * 4.0f;
+        float drift = MathF.Sin(scratch.SmoothTimeSec * 1.2f) * 3.6f;
         float maxW = Math.Max(80f, size.Width - 64f);
         bool outline = theme.BackdropOpacity < 0.50f;
 
@@ -37,18 +39,22 @@ public sealed class Wall3DRenderer : ILyricRenderer
         canvas.Concat(in m);
         canvas.Translate(-size.Width * 0.5f, -size.Height * 0.52f);
 
-        for (int offset = -1; offset <= 1; offset++)
+        for (int offset = -2; offset <= 2; offset++)
         {
             int idx = active + offset;
             if (idx < 0 || idx >= frame.Lines.Count) continue;
 
-            float y = size.Height * 0.52f + offset * (baseSize * 1.75f);
-            float alpha = offset == 0 ? 1.0f : (offset < 0 ? 0.32f : 0.48f);
+            float rel = idx - smoothLine;
+            if (Math.Abs(rel) > 1.75f) continue;
+
+            float focus = Math.Clamp(1f - Math.Abs(rel), 0f, 1f);
+            float y = size.Height * 0.52f + rel * (baseSize * 1.75f);
+            float alpha = rel < 0 ? (0.32f + 0.68f * focus) : (0.48f + 0.52f * focus);
             var line = frame.Lines[idx];
-            float desired = offset == 0 ? baseSize * 1.14f : (offset < 0 ? baseSize * 0.82f : baseSize * 0.90f);
+            float desired = baseSize * (0.86f + 0.28f * focus);
             scratch.DisplayFont.Size = FisheyeRenderer.FitFontSize(line.Text, desired, maxW, scratch.DisplayFont, scratch);
 
-            if (offset == 0 && line.Words.Count > 0)
+            if (offset == 0 && line.Words.Count > 0 && Math.Abs(rel) < 0.55f)
             {
                 FisheyeRenderer.DrawWordSweepLine(canvas, size.Width * 0.5f, y, maxW, line, frame.ActiveWordIndex, frame.ActiveWordProgress, theme, scratch);
             }

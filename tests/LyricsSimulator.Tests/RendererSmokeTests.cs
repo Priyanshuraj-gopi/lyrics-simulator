@@ -222,6 +222,28 @@ public sealed class RendererSmokeTests
         }
     }
 
+    [Fact]
+    public void RenderScratch_InterpolatesLineScrollAndAlbumBackdropSmoothlyAcrossFrames()
+    {
+        using var scratch = new RenderScratch();
+        var themeBlue = StyleTheme.StudioDefault with { AccentArgb = 0xFF4FA8FF, BackdropArgb = 0xFF102038 };
+        var themeRed = StyleTheme.StudioDefault with { AccentArgb = 0xFFFF5566, BackdropArgb = 0xFF381018 };
+
+        // Frame 0 snaps cleanly on initialization
+        var f0 = SampleLyrics.EvaluateAt(2900); // ActiveLineIndex == 0
+        scratch.BeginFrame(in f0, in themeBlue);
+        Assert.Equal(0f, scratch.SmoothLine, precision: 3);
+        Assert.Equal(themeBlue.BackdropArgb, scratch.SmoothBackdropArgb);
+
+        // Advancing cleanly across line boundary (~3.2s) interpolates SmoothLine instead of snapping to 1 in one step
+        Thread.Sleep(20);
+        var f1 = SampleLyrics.EvaluateAt(3250); // ActiveLineIndex == 1
+        scratch.BeginFrame(in f1, in themeRed);
+        Assert.InRange(scratch.SmoothLine, 0.05f, 0.90f);
+        Assert.NotEqual(themeBlue.BackdropArgb, scratch.SmoothBackdropArgb);
+        Assert.NotEqual(themeRed.BackdropArgb, scratch.SmoothBackdropArgb);
+    }
+
     private static int CountVisiblePixels(SKBitmap bmp)
     {
         int count = 0;

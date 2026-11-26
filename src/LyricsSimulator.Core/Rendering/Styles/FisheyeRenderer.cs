@@ -10,6 +10,7 @@ public sealed class FisheyeRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
+        scratch.BeginFrame(in frame, in theme);
         DrawCardSurface(canvas, size, theme.BackdropOpacity, 16f, scratch);
 
         if (ShouldDrawIntroOrEmpty(in frame, canvas, size, in theme, scratch))
@@ -19,6 +20,7 @@ public sealed class FisheyeRenderer : ILyricRenderer
         canvas.Save();
         canvas.ClipRect(clipRect);
 
+        var activeAccent = new SKColor(scratch.SmoothAccentArgb);
         if (size.Height >= 185f && !string.IsNullOrWhiteSpace(frame.TrackTitle))
         {
             string meta = string.IsNullOrWhiteSpace(frame.Artist) ? frame.TrackTitle : $"{frame.Artist} — {frame.TrackTitle}";
@@ -28,6 +30,7 @@ public sealed class FisheyeRenderer : ILyricRenderer
         }
 
         int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
+        float smoothLine = scratch.SmoothLine;
         float centerX = size.Width * 0.5f;
         float centerY = size.Height * 0.52f;
         float baseSize = 25f * theme.FontScale;
@@ -37,38 +40,44 @@ public sealed class FisheyeRenderer : ILyricRenderer
         // Subtle convex lens halo centered behind focal point
         if (theme.BackdropOpacity > 0.05f)
         {
-            scratch.StrokePaint.Color = WithAlpha(new SKColor(theme.AccentArgb), 0.14f);
+            scratch.StrokePaint.Color = WithAlpha(activeAccent, 0.16f);
             scratch.StrokePaint.StrokeWidth = 1f;
             float lensRx = Math.Min(size.Width * 0.42f, 260f);
             float lensRy = Math.Min(size.Height * 0.36f, 68f);
             canvas.DrawOval(centerX, centerY, lensRx, lensRy, scratch.StrokePaint);
         }
 
-        // True barrel / radial fisheye projection across offsets -2..+2
-        for (int offset = -2; offset <= 2; offset++)
+        // Smooth continuous barrel / radial fisheye projection gliding across lines
+        for (int offset = -3; offset <= 3; offset++)
         {
             int idx = active + offset;
             if (idx < 0 || idx >= frame.Lines.Count) continue;
 
-            float absOff = Math.Abs(offset);
-            float barrel = 1f / (1f + 0.36f * absOff * absOff);
-            float scale = offset == 0 ? 1.24f : (0.92f * barrel);
-            float alpha = offset == 0 ? 1.0f : (0.60f * barrel);
-            float radialY = offset * (baseSize * 1.48f) * MathF.Pow(barrel, 0.45f);
+            float rel = idx - smoothLine;
+            float absRel = Math.Abs(rel);
+            if (absRel > 2.45f) continue;
+
+            float barrel = 1f / (1f + 0.36f * absRel * absRel);
+            float focusMix = Math.Clamp(1f - absRel, 0f, 1f);
+            float scale = (0.92f + 0.32f * focusMix) * barrel;
+            float alpha = (0.58f + 0.42f * focusMix) * barrel;
+            float radialY = rel * (baseSize * 1.48f) * MathF.Pow(barrel, 0.45f);
             float y = centerY + radialY;
 
             var line = frame.Lines[idx];
             float targetSize = FitFontSize(line.Text, baseSize * scale, maxW, scratch.DisplayFont, scratch);
             scratch.DisplayFont.Size = targetSize;
 
-            if (offset != 0 || line.Words.Count == 0)
+            if (offset != 0 || line.Words.Count == 0 || absRel > 0.55f)
             {
                 scratch.FillPaint.Color = WithAlpha(new SKColor(theme.TextMutedArgb), alpha);
                 scratch.DrawTextWithFallback(canvas, line.Text, centerX, y + targetSize * 0.34f, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, outline);
                 continue;
             }
 
-            DrawFisheyeFocalLine(canvas, centerX, y + targetSize * 0.34f, maxW, line, frame.ActiveWordIndex, frame.ActiveWordProgress, theme, scratch);
+            int smoothWordIdx = Math.Clamp((int)MathF.Floor(scratch.SmoothWord), 0, Math.Max(0, line.Words.Count - 1));
+            float smoothWordFrac = Math.Clamp(scratch.SmoothWord - smoothWordIdx, 0f, 1f);
+            DrawFisheyeFocalLine(canvas, centerX, y + targetSize * 0.34f, maxW, line, smoothWordIdx, smoothWordFrac, theme, scratch);
         }
         canvas.Restore();
     }
@@ -77,11 +86,31 @@ public sealed class FisheyeRenderer : ILyricRenderer
     {
         if (backdropOpacity <= 0.01f) return;
         var rect = new SKRect(8, 8, size.Width - 8, size.Height - 8);
-        // Translucent smoked frosted layer + crisp bright top specular rim (Apple frosted material grammar)
-        byte baseAlpha = (byte)Math.Clamp(backdropOpacity * 145f, 12, 165);
-        scratch.FillPaint.Color = new SKColor(18, 20, 26, baseAlpha);
+        var bg = new SKColor(scratch.SmoothBackdropArgb);
+        var accent = new SKColor(scratch.SmoothAccentArgb);
+
+        // Dynamic album-tinted translucent smoked glass surface
+        byte baseAlpha = (byte)Math.Clamp(backdropOpacity * 155f, 14, 175);
+        scratch.FillPaint.Color = new SKColor(bg.Red, bg.Green, bg.Blue, baseAlpha);
         canvas.DrawRoundRect(rect, radius, radius, scratch.FillPaint);
 
+        // Soft ambient album-color glow bloom inside the card
+        canvas.Save();
+        canvas.ClipRect(rect);
+        byte auraAlpha = (byte)Math.Clamp(backdropOpacity * 62f, 6, 56);
+        using (var auraShader = SKShader.CreateRadialGradient(
+            new SKPoint(rect.MidX, rect.Top + rect.Height * 0.25f),
+            Math.Max(rect.Width * 0.65f, 140f),
+            [new SKColor(accent.Red, accent.Green, accent.Blue, auraAlpha), SKColors.Transparent],
+            SKShaderTileMode.Clamp))
+        {
+            scratch.FillPaint.Shader = auraShader;
+            canvas.DrawRect(rect, scratch.FillPaint);
+            scratch.FillPaint.Shader = null;
+        }
+        canvas.Restore();
+
+        // Crisp top specular sheen + frosted glass rim
         scratch.FillPaint.Color = new SKColor(255, 255, 255, (byte)Math.Clamp(backdropOpacity * 24f, 4, 24));
         canvas.DrawRoundRect(new SKRect(rect.Left + 1f, rect.Top + 1f, rect.Right - 1f, rect.Top + Math.Max(14f, rect.Height * 0.38f)), radius, radius, scratch.FillPaint);
 
@@ -122,7 +151,7 @@ public sealed class FisheyeRenderer : ILyricRenderer
 
         float fitFactor = rawTotal > maxWidth && rawTotal > 1f ? Math.Clamp(maxWidth / rawTotal, 0.55f, 1.0f) : 1.0f;
         float x = centerX - (rawTotal * fitFactor) * 0.5f;
-        var accent = new SKColor(theme.AccentArgb);
+        var accent = new SKColor(scratch.SmoothAccentArgb);
         var primary = new SKColor(theme.TextPrimaryArgb);
         var muted = WithAlpha(new SKColor(theme.TextMutedArgb), 0.55f);
         bool outline = theme.BackdropOpacity < 0.55f;
@@ -240,7 +269,7 @@ public sealed class FisheyeRenderer : ILyricRenderer
         }
 
         float x = centerX - totalW * 0.5f;
-        var accent = new SKColor(theme.AccentArgb);
+        var accent = new SKColor(scratch.SmoothAccentArgb);
         var primary = new SKColor(theme.TextPrimaryArgb);
         var muted = WithAlpha(new SKColor(theme.TextMutedArgb), 0.55f);
         bool outline = theme.BackdropOpacity < 0.50f;

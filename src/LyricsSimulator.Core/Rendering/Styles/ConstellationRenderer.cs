@@ -10,6 +10,7 @@ public sealed class ConstellationRenderer : ILyricRenderer
 
     public void Render(in LyricFrame frame, SKCanvas canvas, SKSize size, in StyleTheme theme, RenderScratch scratch)
     {
+        scratch.BeginFrame(in frame, in theme);
         FisheyeRenderer.DrawCardSurface(canvas, size, theme.BackdropOpacity, 14f, scratch);
 
         uint seed = 2166136261u;
@@ -23,7 +24,7 @@ public sealed class ConstellationRenderer : ILyricRenderer
             uint u = (uint)s;
             float sx = ((seed * 31u + u * 197u) % spanW) + 20f;
             float sy = ((seed * 17u + u * 113u) % spanH) + 15f;
-            float twinkle = 0.18f + 0.16f * (0.5f + 0.5f * (float)Math.Sin(frame.PositionMs * 0.002 + s * 1.1));
+            float twinkle = 0.18f + 0.16f * (0.5f + 0.5f * MathF.Sin(scratch.SmoothTimeSec * 2.0f + s * 1.1f));
             scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(muted, twinkle);
             canvas.DrawCircle(sx, sy, (s % 3 == 0) ? 1.8f : 1.1f, scratch.FillPaint);
         }
@@ -32,12 +33,16 @@ public sealed class ConstellationRenderer : ILyricRenderer
             return;
 
         int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
+        float settle = Math.Clamp(1f - Math.Abs(active - scratch.SmoothLine), 0f, 1f);
+        float ease = FisheyeRenderer.EaseOutCubic(settle);
+        float fade = 0.25f + 0.75f * ease;
+
         var line = frame.Lines[active];
         float maxW = Math.Max(80f, size.Width - 56f);
         float fontSize = FisheyeRenderer.FitFontSize(line.Text, 23f * theme.FontScale, maxW, scratch.DisplayFont, scratch);
         scratch.DisplayFont.Size = fontSize;
 
-        var accent = new SKColor(theme.AccentArgb);
+        var accent = new SKColor(scratch.SmoothAccentArgb);
         var primary = new SKColor(theme.TextPrimaryArgb);
         bool outline = theme.BackdropOpacity < 0.50f;
 
@@ -81,35 +86,35 @@ public sealed class ConstellationRenderer : ILyricRenderer
             uint h = (seed ^ (uint)(w * 747796405u + active * 2891336453u)) * 277803737u;
             float jx = ((h & 0xFF) / 255f - 0.5f) * cellW * 0.55f;
             float jy = (((h >> 8) & 0xFF) / 255f - 0.5f) * cellH * 0.55f;
-            float driftX = MathF.Sin((float)(frame.PositionMs * 0.0014) + w * 2.1f) * 4f;
-            float driftY = MathF.Cos((float)(frame.PositionMs * 0.0011) + w * 1.7f) * 4f;
+            float driftX = MathF.Sin(scratch.SmoothTimeSec * 1.4f + w * 2.1f) * 4f;
+            float driftY = MathF.Cos(scratch.SmoothTimeSec * 1.1f + w * 1.7f) * 4f;
 
             float rawCenterX = 32f + (cx + 0.5f) * cellW + jx + driftX;
             float halfW = Math.Min(wordW * 0.5f, size.Width * 0.42f);
-            float nodeX = Math.Clamp(rawCenterX, 22f + halfW, Math.Max(22f + halfW, size.Width - 22f - halfW));
-            float wordY = Math.Clamp(32f + (cy + 0.55f) * cellH + jy + driftY, 34f, size.Height - 16f);
+            float targetX = Math.Clamp(rawCenterX, 22f + halfW, Math.Max(22f + halfW, size.Width - 22f - halfW));
+            float nodeX = size.Width * 0.5f + (targetX - size.Width * 0.5f) * (0.45f + 0.55f * ease);
+            float targetWordY = Math.Clamp(32f + (cy + 0.55f) * cellH + jy + driftY, 34f, size.Height - 16f);
+            float wordY = size.Height * 0.55f + (targetWordY - size.Height * 0.55f) * (0.45f + 0.55f * ease);
             float nodeY = Math.Max(18f, wordY - fontSize * 0.95f);
 
             bool lit = w <= frame.ActiveWordIndex;
             bool isCurrent = w == frame.ActiveWordIndex;
             if (w > 0)
             {
-                scratch.StrokePaint.Color = lit ? FisheyeRenderer.WithAlpha(accent, 0.72f) : FisheyeRenderer.WithAlpha(muted, 0.28f);
+                scratch.StrokePaint.Color = FisheyeRenderer.WithAlpha(lit ? accent : muted, (lit ? 0.72f : 0.28f) * fade);
                 scratch.StrokePaint.StrokeWidth = lit ? 1.4f : 0.85f;
                 canvas.DrawLine(prevNodeX, prevNodeY, nodeX, nodeY, scratch.StrokePaint);
             }
 
             if (isCurrent)
             {
-                scratch.GlowPaint.Color = FisheyeRenderer.WithAlpha(accent, 0.60f);
+                scratch.GlowPaint.Color = FisheyeRenderer.WithAlpha(accent, 0.60f * fade);
                 canvas.DrawCircle(nodeX, nodeY, 6.5f, scratch.GlowPaint);
             }
-            scratch.FillPaint.Color = lit ? accent : FisheyeRenderer.WithAlpha(muted, 0.45f);
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(lit ? accent : muted, (lit ? 1f : 0.45f) * fade);
             canvas.DrawCircle(nodeX, nodeY, isCurrent ? 3.8f : 2.3f, scratch.FillPaint);
 
-            scratch.FillPaint.Color = isCurrent
-                ? accent
-                : (lit ? primary : FisheyeRenderer.WithAlpha(muted, 0.48f));
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : (lit ? primary : muted), (isCurrent || lit ? 1f : 0.48f) * fade);
             scratch.DrawTextWithFallback(canvas, word.Text, nodeX, wordY, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, outline);
 
             prevNodeX = nodeX;

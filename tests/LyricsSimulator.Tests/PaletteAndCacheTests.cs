@@ -28,6 +28,19 @@ public sealed class PaletteAndCacheTests
         Assert.Equal(first, second);
         double ratio = AlbumPalette.ComputeContrastRatio(new SKColor(first), new SKColor(16, 17, 20));
         Assert.True(ratio >= 4.5, $"Expected contrast >= 4.5, got {ratio:0.00}");
+
+        var bluePalette = AlbumPalette.ExtractThemePalette(bytes);
+        var blueBg = new SKColor(bluePalette.BackdropArgb);
+        Assert.True(blueBg.Blue > blueBg.Red, $"Expected blue-tinted backdrop, got {blueBg}");
+        Assert.True(AlbumPalette.ComputeContrastRatio(new SKColor(bluePalette.AccentArgb), blueBg) >= 4.5);
+
+        using var redBmp = new SKBitmap(32, 32);
+        using (var rc = new SKCanvas(redBmp)) { rc.Clear(new SKColor(190, 24, 30)); }
+        using var redImg = SKImage.FromBitmap(redBmp);
+        using var redData = redImg.Encode(SKEncodedImageFormat.Png, 100);
+        var redPalette = AlbumPalette.ExtractThemePalette(redData.ToArray());
+        var redBg = new SKColor(redPalette.BackdropArgb);
+        Assert.True(redBg.Red > redBg.Blue, $"Expected red-tinted backdrop, got {redBg}");
     }
 
     [Fact]

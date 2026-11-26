@@ -64,7 +64,8 @@ public readonly record struct StyleTheme(
     uint TextPrimaryArgb,
     uint TextMutedArgb,
     float FontScale,
-    float BackdropOpacity)
+    float BackdropOpacity,
+    uint BackdropArgb = 0xFF101218)
 {
     public static StyleTheme StudioDefault => new(
         AccentArgb: 0xFFE5A93C,
@@ -72,7 +73,8 @@ public readonly record struct StyleTheme(
         TextPrimaryArgb: 0xFFF3F4F6,
         TextMutedArgb: 0xFF7A8190,
         FontScale: 1.0f,
-        BackdropOpacity: 0.28f);
+        BackdropOpacity: 0.28f,
+        BackdropArgb: 0xFF101218);
 }
 
 public sealed class TrackMeta

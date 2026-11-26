@@ -7,7 +7,7 @@ namespace LyricsSimulator.Core.Engine;
 /// </summary>
 public sealed class PlaybackClock
 {
-    private const double DeadbandMs = 40.0;
+    private const double DeadbandMs = 80.0;
     private const double SeekSnapThresholdMs = 350.0;
     private const double SlewDurationMs = 200.0;
 
@@ -105,7 +105,8 @@ public sealed class PlaybackClock
         {
             double slewElapsed = (nowTicks - _slewStartTicks) * _tickToMs;
             double remainingRatio = Math.Clamp(1.0 - slewElapsed / SlewDurationMs, 0.0, 1.0);
-            basePos += _slewOffsetMs * remainingRatio;
+            double smoothRemaining = remainingRatio * remainingRatio * (3.0 - 2.0 * remainingRatio);
+            basePos += _slewOffsetMs * smoothRemaining;
             if (remainingRatio <= 0.0) _slewOffsetMs = 0.0;
         }
 
