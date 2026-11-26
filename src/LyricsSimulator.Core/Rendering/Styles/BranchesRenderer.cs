@@ -19,12 +19,11 @@ public sealed class BranchesRenderer : ILyricRenderer
 
         int active = Math.Clamp(frame.ActiveLineIndex, 0, frame.Lines.Count - 1);
         float settle = Math.Clamp(1f - Math.Abs(active - scratch.SmoothLine), 0f, 1f);
-        float ease = FisheyeRenderer.EaseOutCubic(settle);
-        float fade = 0.25f + 0.75f * ease;
+        float lineFade = 0.25f + 0.75f * FisheyeRenderer.EaseOutCubic(settle);
 
         var line = frame.Lines[active];
         float trunkY = size.Height * 0.5f;
-        float maxW = Math.Max(100f, size.Width - 56f);
+        float maxW = Math.Max(100f, size.Width - 64f);
         bool outline = theme.BackdropOpacity < 0.55f;
 
         var accent = new SKColor(scratch.SmoothAccentArgb);
@@ -34,75 +33,99 @@ public sealed class BranchesRenderer : ILyricRenderer
         canvas.Save();
         canvas.ClipRect(rect);
 
-        // Central horizontal trunk across the screen
-        scratch.StrokePaint.Color = FisheyeRenderer.WithAlpha(muted, 0.42f);
-        scratch.StrokePaint.StrokeWidth = 1.6f;
-        canvas.DrawLine(20f, trunkY, size.Width - 20f, trunkY, scratch.StrokePaint);
+        // Stationary central horizontal trunk across the screen
+        scratch.StrokePaint.Color = FisheyeRenderer.WithAlpha(muted, 0.38f * lineFade);
+        scratch.StrokePaint.StrokeWidth = 1.4f;
+        canvas.DrawLine(24f, trunkY, size.Width - 24f, trunkY, scratch.StrokePaint);
 
         if (line.Words.Count == 0)
         {
             scratch.DisplayFont.Size = FisheyeRenderer.FitFontSize(line.Text, 22f * theme.FontScale, maxW, scratch.DisplayFont, scratch);
-            scratch.FillPaint.Color = primary;
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(primary, lineFade);
             scratch.DrawTextWithFallback(canvas, line.Text, size.Width * 0.5f, trunkY - 14f, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, outline);
             canvas.Restore();
             return;
         }
 
-        // Words flow horizontally left-to-right anchored on the center trunk, branching haphazardly up/down
-        float fontSize = FisheyeRenderer.FitFontSize(line.Text, 20f * theme.FontScale, maxW, scratch.DisplayFont, scratch);
-        scratch.DisplayFont.Size = fontSize;
+        // Words laid out strictly left-to-right along the stationary trunk; branches + words spawn together on beat
+        int n = line.Words.Count;
+        float baseSize = FisheyeRenderer.FitFontSize(line.Text, 19.5f * theme.FontScale, maxW, scratch.DisplayFont, scratch);
+        scratch.DisplayFont.Size = baseSize;
         float spaceW = scratch.MeasureTextWithFallback(" ", scratch.DisplayFont);
 
         float totalW = 0f;
-        for (int i = 0; i < line.Words.Count; i++)
+        for (int i = 0; i < n; i++)
         {
             totalW += scratch.MeasureTextWithFallback(line.Words[i].Text, scratch.DisplayFont);
-            if (line.Words[i].TrailingSpace && i < line.Words.Count - 1) totalW += spaceW;
+            if (line.Words[i].TrailingSpace && i < n - 1) totalW += spaceW;
         }
 
-        float startX = Math.Max(26f, (size.Width - totalW) * 0.5f);
-        float maxReach = Math.Max(22f, size.Height * 0.34f);
+        float startX = Math.Max(30f, (size.Width - totalW) * 0.5f);
+        float maxReach = Math.Clamp(size.Height * 0.28f, 22f, 44f);
         float cursorX = startX;
+        int maxVisible = Math.Min(n - 1, frame.ActiveWordIndex);
 
-        for (int w = 0; w < line.Words.Count; w++)
+        for (int w = 0; w <= maxVisible; w++)
         {
             var word = line.Words[w];
+            scratch.DisplayFont.Size = baseSize;
             float wordW = scratch.MeasureTextWithFallback(word.Text, scratch.DisplayFont);
             float halfW = Math.Min(wordW * 0.5f, size.Width * 0.4f);
-            float trunkX = Math.Clamp(cursorX + halfW, 24f, Math.Max(24f, size.Width - 24f));
+            float trunkX = Math.Clamp(cursorX + halfW, 26f, Math.Max(26f, size.Width - 26f));
 
-            uint h = (uint)(active * 73856093 ^ w * 19349663);
-            int dir = (h & 1) == 0 ? -1 : 1;
-            float baseReach = 20f + ((h >> 3) % (uint)Math.Max(14, (int)maxReach - 18));
-            float reach = baseReach * (0.45f + 0.55f * ease);
-            float breeze = MathF.Sin(scratch.SmoothTimeSec * 1.5f + w * 0.85f) * 3.5f;
-            float sway = ((int)((h >> 9) % 41u) - 20) + breeze;
+            bool isCurrent = w == frame.ActiveWordIndex;
+            float rawProgress = !isCurrent
+                ? 1f
+                : Math.Clamp(Math.Max(0f, scratch.SmoothWord - w) * 1.45f + 0.14f, 0f, 1f);
+            float grow = FisheyeRenderer.EaseOutCubic(rawProgress);
+
+            // Structured alternating up/down branches with calm two-tier heights (stationary coordinates)
+            int dir = (w & 1) == 0 ? -1 : 1;
+            float tier = (w % 4 < 2) ? 0.64f : 1.0f;
+            float reach = maxReach * tier;
+            float slant = Math.Min(10f, spaceW * 1.25f);
             float minTipX = 24f + halfW;
-            float branchTipX = Math.Clamp(trunkX + sway, minTipX, Math.Max(minTipX, size.Width - minTipX));
+            float branchTipX = Math.Clamp(trunkX + slant, minTipX, Math.Max(minTipX, size.Width - minTipX));
             float branchTipY = trunkY + dir * reach;
 
-            bool lit = w <= frame.ActiveWordIndex;
-            bool isCurrent = w == frame.ActiveWordIndex;
+            // Exact De Casteljau subdivision for partial cubic Bezier [0..grow]
+            var p0 = new SKPoint(trunkX, trunkY);
+            var c1 = new SKPoint(trunkX, trunkY + dir * reach * 0.48f);
+            var c2 = new SKPoint(branchTipX - slant * 0.45f, branchTipY - dir * 8f);
+            var p3 = new SKPoint(branchTipX, branchTipY);
+            var a = LerpPoint(p0, c1, grow);
+            var b = LerpPoint(c1, c2, grow);
+            var c = LerpPoint(c2, p3, grow);
+            var d = LerpPoint(a, b, grow);
+            var e = LerpPoint(b, c, grow);
+            var tip = LerpPoint(d, e, grow);
 
+            float alpha = lineFade * (0.20f + 0.80f * grow);
             scratch.Path.Reset();
-            scratch.Path.MoveTo(trunkX, trunkY);
-            scratch.Path.CubicTo(trunkX, trunkY + dir * reach * 0.45f, branchTipX - sway * 0.3f, branchTipY - dir * 8f, branchTipX, branchTipY);
+            scratch.Path.MoveTo(p0);
+            scratch.Path.CubicTo(a, d, tip);
 
-            scratch.StrokePaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : (lit ? primary : muted), (isCurrent ? 1f : (lit ? 0.65f : 0.32f)) * fade);
-            scratch.StrokePaint.StrokeWidth = isCurrent ? 2.1f : 1.1f;
+            scratch.StrokePaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : primary, (isCurrent ? 0.95f : 0.48f) * alpha);
+            scratch.StrokePaint.StrokeWidth = isCurrent ? 1.9f : 1.15f;
             canvas.DrawPath(scratch.Path, scratch.StrokePaint);
 
-            // Root node on horizontal centerline trunk
-            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : muted, (isCurrent ? 1f : (lit ? 0.75f : 0.35f)) * fade);
-            canvas.DrawCircle(trunkX, trunkY, isCurrent ? 4.2f : 2.4f, scratch.FillPaint);
+            // Trunk junction dot
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : primary, (isCurrent ? 1f : 0.65f) * alpha);
+            canvas.DrawCircle(trunkX, trunkY, isCurrent ? 3.4f * (0.7f + 0.3f * grow) : 2.3f, scratch.FillPaint);
 
-            float labelY = dir < 0 ? branchTipY - 6f : branchTipY + fontSize * 0.85f;
-            labelY = Math.Clamp(labelY, 22f, size.Height - 14f);
-            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : (lit ? primary : muted), (isCurrent ? 1f : (lit ? 1f : 0.52f)) * fade);
+            // Word scales gently in-place at branch tip synchronously as branch arrives
+            float wordScale = isCurrent ? (0.88f + 0.12f * grow) : 1.0f;
+            scratch.DisplayFont.Size = baseSize * wordScale;
+            float labelY = dir < 0 ? branchTipY - 7f : branchTipY + baseSize * wordScale * 0.88f;
+            labelY = Math.Clamp(labelY, 24f, size.Height - 14f);
+            scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(isCurrent ? accent : primary, alpha);
             scratch.DrawTextWithFallback(canvas, word.Text, branchTipX, labelY, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, outline);
 
             cursorX += wordW + (word.TrailingSpace ? spaceW : 0f);
         }
         canvas.Restore();
     }
+
+    private static SKPoint LerpPoint(SKPoint p0, SKPoint p1, float t) =>
+        new(p0.X + (p1.X - p0.X) * t, p0.Y + (p1.Y - p0.Y) * t);
 }

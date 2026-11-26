@@ -244,6 +244,31 @@ public sealed class RendererSmokeTests
         Assert.NotEqual(themeRed.BackdropArgb, scratch.SmoothBackdropArgb);
     }
 
+    [Fact]
+    public void BranchesAndConstellation_SpawnWordsAndConnectionsProgressivelyWhileStationary()
+    {
+        using var bmp = new SKBitmap(820, 210, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        using var scratch = new RenderScratch();
+        var theme = StyleTheme.StudioDefault with { BackdropOpacity = 0f };
+        var early = SampleLyrics.EvaluateAt(100);   // Word 0 only
+        var later = SampleLyrics.EvaluateAt(2900);  // Words 0..9 spawned
+
+        foreach (ILyricRenderer r in new ILyricRenderer[] { new BranchesRenderer(), new ConstellationRenderer() })
+        {
+            canvas.Clear(SKColors.Transparent);
+            r.Render(in early, canvas, new SKSize(820, 210), in theme, scratch);
+            int earlyPixels = CountVisiblePixels(bmp);
+
+            // Re-evaluating later on same stationary line spawns additional words/connections
+            canvas.Clear(SKColors.Transparent);
+            r.Render(in later, canvas, new SKSize(820, 210), in theme, scratch);
+            int laterPixels = CountVisiblePixels(bmp);
+
+            Assert.True(laterPixels > earlyPixels + 150, $"Renderer '{r.Id}' did not progressively spawn words/links ({earlyPixels} -> {laterPixels})");
+        }
+    }
+
     private static int CountVisiblePixels(SKBitmap bmp)
     {
         int count = 0;
