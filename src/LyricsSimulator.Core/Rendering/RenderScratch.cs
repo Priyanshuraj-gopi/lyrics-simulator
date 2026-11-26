@@ -259,14 +259,14 @@ public sealed class RenderScratch : IDisposable
         }
         else
         {
-            SmoothLine += (targetLine - SmoothLine) * (1f - MathF.Exp(-11f * dt));
+            SmoothLine += (targetLine - SmoothLine) * (1f - MathF.Exp(-18f * dt));
             if (Math.Abs(targetLine - SmoothLine) < 0.001f) SmoothLine = targetLine;
 
-            // Snap word cursor when advancing to a new active line so lens glides smoothly forward
+            // Snap word cursor when advancing to a new active line so lens tracks live audio tightly
             if (_lastRawLine != frame.ActiveLineIndex)
                 SmoothWord = targetWord;
             else
-                SmoothWord += (targetWord - SmoothWord) * (1f - MathF.Exp(-18f * dt));
+                SmoothWord += (targetWord - SmoothWord) * (1f - MathF.Exp(-34f * dt));
 
             if (frame.IsPlaying) SmoothTimeSec += dt;
 

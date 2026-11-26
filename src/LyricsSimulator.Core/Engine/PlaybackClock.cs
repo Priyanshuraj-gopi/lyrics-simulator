@@ -7,8 +7,8 @@ namespace LyricsSimulator.Core.Engine;
 /// </summary>
 public sealed class PlaybackClock
 {
-    private const double DeadbandMs = 80.0;
-    private const double SeekSnapThresholdMs = 350.0;
+    private const double DeadbandMs = 12.0;
+    private const double SeekSnapThresholdMs = 300.0;
     private const double SlewDurationMs = 200.0;
 
     private readonly Func<long> _timestampProvider;
@@ -39,6 +39,17 @@ public sealed class PlaybackClock
         _playbackRate = 1.0;
         _anchorPosMs = 0.0;
         _durationMs = 0.0;
+        _slewOffsetMs = 0.0;
+        _anchorTicks = _timestampProvider();
+    }
+
+    /// <summary>
+    /// Clears stale anchor/slew at track switch so the next media timeline update snaps cleanly without losing active playback.
+    /// </summary>
+    public void ResetForNewTrack()
+    {
+        _isPlaying = false;
+        _anchorPosMs = 0.0;
         _slewOffsetMs = 0.0;
         _anchorTicks = _timestampProvider();
     }

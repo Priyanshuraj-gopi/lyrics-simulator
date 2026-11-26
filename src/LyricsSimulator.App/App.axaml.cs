@@ -295,7 +295,10 @@ public partial class App : Application
             {
                 _fetchCoordinator.Invalidate();
                 try { _lyricsCts?.Cancel(); } catch (ObjectDisposedException) { }
-                _clock.Reset();
+                if (track.IsEmpty)
+                    _clock.Reset();
+                else
+                    _clock.ResetForNewTrack();
                 _fetchedDurationMs = track.DurationMs;
                 _isInstrumental = false;
                 _accentArgb = StyleTheme.StudioDefault.AccentArgb;

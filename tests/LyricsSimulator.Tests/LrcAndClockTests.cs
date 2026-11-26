@@ -119,6 +119,17 @@ public sealed class LrcAndClockTests
         clock.UpdateFromMedia(false, 20_500, 60_000, DateTimeOffset.MinValue);
         fakeTicks = 5000;
         Assert.Equal(20_500, clock.GetPositionMs(), precision: 1);
+
+        // New track snap clears previous anchor/slew and anchors cleanly on immediate timeline emit
+        clock.ResetForNewTrack();
+        clock.UpdateFromMedia(true, 350, 180_000, DateTimeOffset.MinValue);
+        Assert.True(clock.IsPlaying);
+        Assert.Equal(350, clock.GetPositionMs(), precision: 1);
+
+        // Tight deadband (12ms) slews moderate 45ms drift back to exact sync
+        clock.UpdateFromMedia(true, 395, 180_000, DateTimeOffset.MinValue);
+        fakeTicks = 5250; // +250ms elapsed -> slew completed -> 395 + 250 = 645ms
+        Assert.Equal(645, clock.GetPositionMs(), precision: 1);
     }
 
     [Fact]

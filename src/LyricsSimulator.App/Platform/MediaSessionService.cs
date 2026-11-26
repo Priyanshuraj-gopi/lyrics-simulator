@@ -13,11 +13,19 @@ public sealed class MediaSessionService : IMediaSessionSource
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
     private GlobalSystemMediaTransportControlsSession? _activeSession;
     private CancellationTokenSource? _debounceCts;
+    private CancellationTokenSource? _pollCts;
     private long _sessionGeneration;
     private bool _disposed;
     private string _preferredPlayer = "Auto";
     private string _lastTrackKey = string.Empty;
     private bool _hasThumbnailForCurrentTrack;
+
+    private bool _lastEmitValid;
+    private bool _lastEmitPlaying;
+    private double _lastEmitPosMs;
+    private double _lastEmitDurMs;
+    private DateTimeOffset _lastEmitUpdated;
+    private double _lastEmitRate;
 
     public event Action<TrackInfo>? TrackChanged;
     public event Action<bool, double, double, DateTimeOffset, double>? PlaybackUpdated;
@@ -39,6 +47,9 @@ public sealed class MediaSessionService : IMediaSessionSource
                 _manager = mgr;
                 _manager.CurrentSessionChanged += OnSessionsChanged;
                 _manager.SessionsChanged += OnSessionsChanged;
+                _pollCts?.Cancel();
+                _pollCts = new CancellationTokenSource();
+                _ = PollTimelineLoopAsync(_pollCts.Token);
             }
             AttachBestSession();
         }
@@ -80,6 +91,7 @@ public sealed class MediaSessionService : IMediaSessionSource
                     _activeSession.MediaPropertiesChanged += OnMediaPropertiesChanged;
                     _activeSession.PlaybackInfoChanged += OnPlaybackInfoChanged;
                     _activeSession.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
+                    _lastEmitValid = false;
                     attached = _activeSession;
                 }
                 catch (COMException)
@@ -87,6 +99,7 @@ public sealed class MediaSessionService : IMediaSessionSource
                     _activeSession = null;
                     _lastTrackKey = string.Empty;
                     _hasThumbnailForCurrentTrack = false;
+                    _lastEmitValid = false;
                     emitIdle = true;
                 }
             }
@@ -94,6 +107,7 @@ public sealed class MediaSessionService : IMediaSessionSource
             {
                 _lastTrackKey = string.Empty;
                 _hasThumbnailForCurrentTrack = false;
+                _lastEmitValid = false;
                 emitIdle = true;
             }
         }
@@ -101,7 +115,7 @@ public sealed class MediaSessionService : IMediaSessionSource
         // Invoke external subscribers strictly outside _sessionLock
         if (attached != null)
         {
-            EmitPlaybackAndTimeline(attached);
+            EmitPlaybackAndTimeline(attached, forceEmit: true);
             ScheduleMediaRead(attached);
         }
         else if (emitIdle)
@@ -168,12 +182,32 @@ public sealed class MediaSessionService : IMediaSessionSource
         ScheduleMediaRead(sender);
 
     private void OnPlaybackInfoChanged(GlobalSystemMediaTransportControlsSession sender, PlaybackInfoChangedEventArgs args) =>
-        EmitPlaybackAndTimeline(sender);
+        EmitPlaybackAndTimeline(sender, forceEmit: false);
 
     private void OnTimelinePropertiesChanged(GlobalSystemMediaTransportControlsSession sender, TimelinePropertiesChangedEventArgs args) =>
-        EmitPlaybackAndTimeline(sender);
+        EmitPlaybackAndTimeline(sender, forceEmit: false);
 
-    private void EmitPlaybackAndTimeline(GlobalSystemMediaTransportControlsSession session)
+    private async Task PollTimelineLoopAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMilliseconds(500));
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                GlobalSystemMediaTransportControlsSession? session;
+                lock (_sessionLock)
+                {
+                    if (_disposed) return;
+                    session = _activeSession;
+                }
+                if (session != null)
+                    EmitPlaybackAndTimeline(session, forceEmit: false);
+            }
+        }
+        catch (OperationCanceledException) { }
+    }
+
+    private void EmitPlaybackAndTimeline(GlobalSystemMediaTransportControlsSession session, bool forceEmit)
     {
         try
         {
@@ -181,10 +215,32 @@ public sealed class MediaSessionService : IMediaSessionSource
             var tl = session.GetTimelineProperties();
             bool isPlaying = info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
             double rate = info?.PlaybackRate ?? 1.0;
-            double posMs = tl?.Position.TotalMilliseconds ?? 0;
-            double durMs = tl?.EndTime.TotalMilliseconds ?? 0;
+            double startMs = tl?.StartTime.TotalMilliseconds ?? 0;
+            double posMs = Math.Max(0, (tl?.Position.TotalMilliseconds ?? 0) - startMs);
+            double durMs = Math.Max(0, (tl?.EndTime.TotalMilliseconds ?? 0) - startMs);
             var updated = tl?.LastUpdatedTime ?? DateTimeOffset.UtcNow;
             if (updated <= DateTimeOffset.UnixEpoch) updated = DateTimeOffset.UtcNow;
+
+            lock (_sessionLock)
+            {
+                if (_disposed || !ReferenceEquals(session, _activeSession)) return;
+                if (!forceEmit && _lastEmitValid &&
+                    _lastEmitPlaying == isPlaying &&
+                    Math.Abs(_lastEmitPosMs - posMs) < 1.0 &&
+                    Math.Abs(_lastEmitDurMs - durMs) < 1.0 &&
+                    _lastEmitUpdated == updated &&
+                    Math.Abs(_lastEmitRate - rate) < 0.001)
+                {
+                    return;
+                }
+                _lastEmitValid = true;
+                _lastEmitPlaying = isPlaying;
+                _lastEmitPosMs = posMs;
+                _lastEmitDurMs = durMs;
+                _lastEmitUpdated = updated;
+                _lastEmitRate = rate;
+            }
+
             PlaybackUpdated?.Invoke(isPlaying, posMs, durMs, updated, rate);
         }
         catch (COMException) { }
@@ -244,7 +300,10 @@ public sealed class MediaSessionService : IMediaSessionSource
                 }
 
                 if (emit)
+                {
                     TrackChanged?.Invoke(track);
+                    EmitPlaybackAndTimeline(session, forceEmit: true);
+                }
             }
             catch (OperationCanceledException) { }
             catch (COMException) { }
@@ -288,6 +347,8 @@ public sealed class MediaSessionService : IMediaSessionSource
             _disposed = true;
             _sessionGeneration++;
             try { _debounceCts?.Cancel(); } catch (ObjectDisposedException) { }
+            try { _pollCts?.Cancel(); _pollCts?.Dispose(); } catch (ObjectDisposedException) { }
+            _pollCts = null;
             if (_manager != null)
             {
                 try
