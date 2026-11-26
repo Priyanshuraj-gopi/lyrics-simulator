@@ -89,9 +89,9 @@ public sealed class FisheyeRenderer : ILyricRenderer
         var bg = new SKColor(scratch.SmoothBackdropArgb);
         var accent = new SKColor(scratch.SmoothAccentArgb);
 
-        // Clear translucent album-tinted glass gradient (no milky noise or hazy white band)
-        byte topAlpha = (byte)Math.Clamp(backdropOpacity * 105f, 10, 115);
-        byte botAlpha = (byte)Math.Clamp(backdropOpacity * 145f, 16, 155);
+        // Apple optical glass wash over native frosted blur: clear album-tinted gradient + luminous top specular edge
+        byte topAlpha = (byte)Math.Clamp(backdropOpacity * 72f, 8, 76);
+        byte botAlpha = (byte)Math.Clamp(backdropOpacity * 102f, 12, 108);
         var topTint = new SKColor(
             (byte)Math.Min(255, bg.Red + 12),
             (byte)Math.Min(255, bg.Green + 12),

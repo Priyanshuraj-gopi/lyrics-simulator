@@ -57,7 +57,7 @@ public partial class App : Application
             _overlay.BindSettings(_settings);
             _overlay.LockToggled += ToggleDragMode;
             _overlay.HideRequested += ToggleOverlayVisibility;
-            _overlay.CycleStyleRequested += CycleStyle;
+            _overlay.StyleSelected += SelectStyle;
             _overlay.RecenterRequested += ResetOverlayPosition;
             _overlay.OffsetNudged += delta =>
             {
@@ -193,24 +193,9 @@ public partial class App : Application
         foreach (var kv in _styleMenuItems)
             kv.Value.IsChecked = string.Equals(kv.Key, styleId, StringComparison.OrdinalIgnoreCase);
         SettingsStore.Save(_settings);
-        _overlay?.UpdateStyleLabel(RendererRegistry.GetById(styleId).DisplayName);
+        _overlay?.UpdateStyleSelection(styleId);
         _settingsWindow?.SyncSelectedStyle(styleId);
         TickRender();
-    }
-
-    private void CycleStyle()
-    {
-        var all = RendererRegistry.All;
-        int cur = 0;
-        for (int i = 0; i < all.Count; i++)
-        {
-            if (string.Equals(all[i].Id, _settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase))
-            {
-                cur = i;
-                break;
-            }
-        }
-        SelectStyle(all[(cur + 1) % all.Count].Id);
     }
 
     private void ResetOverlayPosition()
@@ -457,7 +442,7 @@ public partial class App : Application
 
         foreach (var kv in _styleMenuItems)
             kv.Value.IsChecked = string.Equals(kv.Key, _settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase);
-        _overlay?.UpdateStyleLabel(RendererRegistry.GetById(_settings.ActiveStyleId).DisplayName);
+        _overlay?.UpdateStyleSelection(_settings.ActiveStyleId);
 
         TickRender();
     }

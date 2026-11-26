@@ -42,6 +42,25 @@ internal static partial class Win32Interop
 
     private const uint MonitorDefaultToNearest = 0x00000002;
     private const int DwmwaExtendedFrameBounds = 9;
+    private const int DwmwaUseImmersiveDarkMode = 20;
+    private const int DwmwaWindowCornerPreference = 33;
+    private const int DwmwaSystemBackdropType = 38;
+    private const int DwmwcpRound = 2;
+    private const int DwmsbtNone = 1;
+    private const int DwmsbtTransientWindow = 3;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct PointStruct
+    {
+        public int X, Y;
+    }
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetCursorPos(out PointStruct lpPoint);
+
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmSetWindowAttribute(nint hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect
@@ -116,6 +135,29 @@ internal static partial class Win32Interop
 
         SetWindowLongPtr(hwnd, GwlExStyle, ex);
         SetWindowPos(hwnd, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpFrameChanged);
+    }
+
+    public static void ApplyAppleFrostBackdrop(nint hwnd, bool enabled)
+    {
+        if (hwnd == 0) return;
+        int dark = 1;
+        _ = DwmSetWindowAttribute(hwnd, DwmwaUseImmersiveDarkMode, ref dark, sizeof(int));
+        int corner = DwmwcpRound;
+        _ = DwmSetWindowAttribute(hwnd, DwmwaWindowCornerPreference, ref corner, sizeof(int));
+        int backdrop = enabled ? DwmsbtTransientWindow : DwmsbtNone;
+        _ = DwmSetWindowAttribute(hwnd, DwmwaSystemBackdropType, ref backdrop, sizeof(int));
+    }
+
+    public static bool TryGetCursorPos(out int x, out int y)
+    {
+        if (GetCursorPos(out var pt))
+        {
+            x = pt.X;
+            y = pt.Y;
+            return true;
+        }
+        x = y = 0;
+        return false;
     }
 
     public static HotkeyRegistrationResult RegisterOverlayHotkeys(nint hwnd)

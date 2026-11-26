@@ -10,12 +10,19 @@ using LyricsSimulator.Core.Rendering;
 
 namespace LyricsSimulator.App.UI;
 
+public sealed record StyleOption(string Id, string DisplayName);
+
 public partial class OverlayWindow : Window
 {
+    private readonly List<StyleOption> _styleOptions;
     private readonly DispatcherTimer _saveDebounce;
+    private readonly DispatcherTimer _hoverHitTimer;
     private nint _hwnd;
     private bool _locked = true;
     private bool _suppressPersist;
+    private bool _syncingStyle;
+    private bool _tempClickThroughReleased;
+    private bool? _lastFrostEnabled;
     private HotkeyRegistrationResult _hotkeys;
     private AppSettings _settings = new();
 
@@ -24,18 +31,25 @@ public partial class OverlayWindow : Window
     public event Action<int>? OffsetNudged;
     public event Action? LockToggled;
     public event Action? HideRequested;
-    public event Action? CycleStyleRequested;
+    public event Action<string>? StyleSelected;
     public event Action? RecenterRequested;
 
     public OverlayWindow()
     {
         InitializeComponent();
+        _styleOptions = RendererRegistry.All.Select(r => new StyleOption(r.Id, r.DisplayName)).ToList();
+        OverlayStyleCombo.ItemsSource = _styleOptions;
+        DragStyleCombo.ItemsSource = _styleOptions;
+
         _saveDebounce = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(300) };
         _saveDebounce.Tick += (_, _) =>
         {
             _saveDebounce.Stop();
             SettingsStore.Save(_settings);
         };
+
+        _hoverHitTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(65) };
+        _hoverHitTimer.Tick += (_, _) => UpdateHoverClickThrough();
 
         PointerPressed += OnWindowPointerPressed;
         PositionChanged += (_, _) => SchedulePersistBounds();
@@ -56,24 +70,47 @@ public partial class OverlayWindow : Window
             _suppressPersist = false;
         }
         UpdateOffsetText();
-        UpdateStyleLabel(RendererRegistry.GetById(settings.ActiveStyleId).DisplayName);
+        UpdateStyleSelection(settings.ActiveStyleId);
     }
 
-    public void UpdateStyleLabel(string displayName)
+    public void UpdateStyleSelection(string styleId)
     {
-        if (StyleCycleBtn != null)
-            StyleCycleBtn.Content = $"{displayName} ↻";
+        _syncingStyle = true;
+        try
+        {
+            var match = _styleOptions.FirstOrDefault(o => string.Equals(o.Id, styleId, StringComparison.OrdinalIgnoreCase)) ?? _styleOptions[0];
+            if (OverlayStyleCombo != null) OverlayStyleCombo.SelectedItem = match;
+            if (DragStyleCombo != null) DragStyleCombo.SelectedItem = match;
+        }
+        finally
+        {
+            _syncingStyle = false;
+        }
     }
 
     public void SetLocked(bool locked)
     {
         _locked = locked;
+        _tempClickThroughReleased = false;
         DragChrome.IsVisible = !locked;
+        if (OverlayStyleCombo != null) OverlayStyleCombo.IsVisible = locked;
         Win32Interop.ApplyOverlayStyle(_hwnd, locked);
+        if (locked && IsVisible && _hwnd != 0)
+            _hoverHitTimer.Start();
+        else
+            _hoverHitTimer.Stop();
     }
 
-    public void RenderFrame(ILyricRenderer renderer, in LyricFrame frame, in StyleTheme theme) =>
+    public void RenderFrame(ILyricRenderer renderer, in LyricFrame frame, in StyleTheme theme)
+    {
+        bool frost = theme.BackdropOpacity > 0.01f;
+        if (_hwnd != 0 && _lastFrostEnabled != frost)
+        {
+            _lastFrostEnabled = frost;
+            Win32Interop.ApplyAppleFrostBackdrop(_hwnd, frost);
+        }
         Canvas.UpdateState(renderer, in frame, in theme);
+    }
 
     public void UpdateOffsetText()
     {
@@ -93,11 +130,15 @@ public partial class OverlayWindow : Window
             Win32Properties.AddWndProcHookCallback(this, WndProcHook);
         }
         Win32Interop.ApplyOverlayStyle(_hwnd, _locked);
+        _lastFrostEnabled = _settings.BackdropOpacity > 0.01f;
+        Win32Interop.ApplyAppleFrostBackdrop(_hwnd, _lastFrostEnabled.Value);
+        if (_locked && IsVisible) _hoverHitTimer.Start();
         ClampToVisibleScreen();
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        _hoverHitTimer.Stop();
         if (_saveDebounce.IsEnabled)
         {
             _saveDebounce.Stop();
@@ -198,10 +239,43 @@ public partial class OverlayWindow : Window
         _saveDebounce.Start();
     }
 
+    private void UpdateHoverClickThrough()
+    {
+        if (!_locked || _hwnd == 0 || !IsVisible) return;
+        bool shouldAccept = OverlayStyleCombo.IsDropDownOpen || IsCursorOverStyleCombo();
+        if (shouldAccept != _tempClickThroughReleased)
+        {
+            _tempClickThroughReleased = shouldAccept;
+            Win32Interop.ApplyOverlayStyle(_hwnd, clickThrough: !shouldAccept);
+        }
+    }
+
+    private bool IsCursorOverStyleCombo()
+    {
+        if (OverlayStyleCombo == null || !OverlayStyleCombo.IsVisible || OverlayStyleCombo.Bounds.Width <= 1)
+            return false;
+        if (!Win32Interop.TryGetCursorPos(out int cx, out int cy))
+            return false;
+        var tl = OverlayStyleCombo.PointToScreen(new Point(0, 0));
+        var br = OverlayStyleCombo.PointToScreen(new Point(OverlayStyleCombo.Bounds.Width, OverlayStyleCombo.Bounds.Height));
+        return cx >= tl.X - 4 && cx <= br.X + 4 && cy >= tl.Y - 4 && cy <= br.Y + 4;
+    }
+
+    private void OnOverlayStyleSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingStyle) return;
+        if (sender is ComboBox { SelectedItem: StyleOption opt })
+        {
+            UpdateStyleSelection(opt.Id);
+            StyleSelected?.Invoke(opt.Id);
+        }
+    }
+
+    private void OnOverlayStyleDropDownClosed(object? sender, EventArgs e) => UpdateHoverClickThrough();
+
     private void OnNudgeEarlier(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(-50);
     private void OnNudgeLater(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(50);
     private void OnLockClicked(object? sender, RoutedEventArgs e) => LockToggled?.Invoke();
     private void OnHideClicked(object? sender, RoutedEventArgs e) => HideRequested?.Invoke();
-    private void OnCycleStyle(object? sender, RoutedEventArgs e) => CycleStyleRequested?.Invoke();
     private void OnRecenter(object? sender, RoutedEventArgs e) => RecenterRequested?.Invoke();
 }
