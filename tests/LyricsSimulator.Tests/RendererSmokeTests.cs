@@ -173,6 +173,55 @@ public sealed class RendererSmokeTests
         Assert.False(notFound.AsSpan().SequenceEqual(failed));
     }
 
+    [Fact]
+    public void RegistryIncludesEmojiPulse_AndMoodEmojiMappingWorks()
+    {
+        Assert.Equal(7, RendererRegistry.All.Count);
+        Assert.Contains(RendererRegistry.All, r => r.Id == "emojistream");
+        Assert.Equal("❤️", EmojiStreamRenderer.PickMoodEmoji("My heart beats for you", 0));
+        Assert.Equal("🌙", EmojiStreamRenderer.PickMoodEmoji("Under midnight stars", 1));
+        Assert.Equal("🔥", EmojiStreamRenderer.PickMoodEmoji("Lights on fire now", 2));
+        Assert.Equal("🌊", EmojiStreamRenderer.PickMoodEmoji("Tears in the rain", 3));
+        Assert.False(string.IsNullOrWhiteSpace(EmojiStreamRenderer.PickMoodEmoji("Ordinary morning walk", 4)));
+    }
+
+    [Fact]
+    public void MessagesFisheyeBranchesConstellation_RenderMultiLineProgressCleanly()
+    {
+        using var bmp = new SKBitmap(820, 210, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        using var scratch = new RenderScratch();
+        var theme = StyleTheme.StudioDefault with { BackdropOpacity = 0f };
+        var frameLine0 = SampleLyrics.EvaluateAt(600);
+        var frameLine2 = SampleLyrics.EvaluateAt(6400);
+
+        // Messages stacks history; active line 2 differs significantly from active line 0
+        var messages = new MessagesRenderer();
+        canvas.Clear(SKColors.Transparent);
+        messages.Render(in frameLine0, canvas, new SKSize(820, 210), in theme, scratch);
+        byte[] snap0 = bmp.GetPixelSpan().ToArray();
+
+        canvas.Clear(SKColors.Transparent);
+        messages.Render(in frameLine2, canvas, new SKSize(820, 210), in theme, scratch);
+        byte[] snap2 = bmp.GetPixelSpan().ToArray();
+        Assert.False(snap0.AsSpan().SequenceEqual(snap2));
+
+        // Redesigned Fisheye, Branches, Constellation & EmojiStream render non-trivial pixels inside margin bounds
+        foreach (ILyricRenderer r in new ILyricRenderer[]
+        {
+            new FisheyeRenderer(),
+            new BranchesRenderer(),
+            new ConstellationRenderer(),
+            new EmojiStreamRenderer()
+        })
+        {
+            canvas.Clear(SKColors.Transparent);
+            r.Render(in frameLine2, canvas, new SKSize(820, 210), in theme, scratch);
+            Assert.True(CountVisiblePixels(bmp) > 150, $"Renderer '{r.Id}' rendered too few pixels");
+            Assert.Equal(0, CountOuterMarginPixels(bmp, margin: 6));
+        }
+    }
+
     private static int CountVisiblePixels(SKBitmap bmp)
     {
         int count = 0;

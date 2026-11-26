@@ -11,7 +11,8 @@ public static class RendererRegistry
         new MessagesRenderer(),
         new CodestyleRenderer(),
         new BranchesRenderer(),
-        new ConstellationRenderer()
+        new ConstellationRenderer(),
+        new EmojiStreamRenderer()
     ];
 
     public static ILyricRenderer GetById(string? id)

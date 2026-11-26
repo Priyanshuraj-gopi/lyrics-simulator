@@ -7,12 +7,13 @@
         Height="620"
         MinWidth="780"
         MinHeight="520"
-        Background="#101114"
+        TransparencyLevelHint="AcrylicBlur, Mica, Transparent"
+        Background="#BD0F1117"
         Foreground="#F3F4F6"
         WindowStartupLocation="CenterScreen">
   <Grid ColumnDefinitions="268,*">
-    <!-- Left Rail: Editorial Style Cards & Toggles -->
-    <Border Grid.Column="0" Background="#14161B" BorderBrush="#24272F" BorderThickness="0,0,1,0">
+    <!-- Left Rail: Frosted Glass Controls & Style Dropdown -->
+    <Border Grid.Column="0" Background="#9014171F" BorderBrush="#2CFFFFFF" BorderThickness="0,0,1,0">
       <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel Spacing="14" Margin="20">
           <StackPanel Spacing="2">
@@ -20,23 +21,25 @@
             <TextBlock Text="Studio Monitor" FontSize="20" FontWeight="SemiBold" Foreground="#F3F4F6" />
           </StackPanel>
 
-          <Border Height="1" Background="#24272F" />
+          <Border Height="1" Background="#24FFFFFF" />
 
           <StackPanel Spacing="6">
-            <TextBlock Text="VISUAL STYLES" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.4" Foreground="#7A8190" />
-            <ListBox x:Name="StyleList"
-                     Background="Transparent"
-                     BorderThickness="0"
-                     SelectionChanged="OnStyleSelectionChanged">
-              <ListBox.ItemTemplate>
+            <TextBlock Text="VISUAL STYLE" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.4" Foreground="#7A8190" />
+            <ComboBox x:Name="StyleCombo"
+                      HorizontalAlignment="Stretch"
+                      Background="#701A1D26"
+                      BorderBrush="#30FFFFFF"
+                      CornerRadius="8"
+                      SelectionChanged="OnStyleSelectionChanged">
+              <ComboBox.ItemTemplate>
                 <DataTemplate x:DataType="ui:StyleCard">
-                  <StackPanel Spacing="1" Margin="2,3">
+                  <StackPanel Spacing="1" Margin="2,2">
                     <TextBlock Text="{Binding DisplayName}" FontSize="13" FontWeight="SemiBold" Foreground="#F3F4F6" />
-                    <TextBlock Text="{Binding Tagline}" FontSize="10.5" Foreground="#7A8190" />
+                    <TextBlock Text="{Binding Tagline}" FontSize="10.5" Foreground="#9CA3AF" />
                   </StackPanel>
                 </DataTemplate>
-              </ListBox.ItemTemplate>
-            </ListBox>
+              </ComboBox.ItemTemplate>
+            </ComboBox>
           </StackPanel>
 
           <Border Height="1" Background="#24272F" />
@@ -69,7 +72,7 @@
         </Border>
       </Grid>
 
-      <Border Grid.Row="1" Background="#0B0C0E" BorderBrush="#24272F" BorderThickness="1" CornerRadius="10" Padding="8">
+      <Border Grid.Row="1" Background="#7A0B0C0E" BorderBrush="#2AFFFFFF" BorderThickness="1" CornerRadius="14" Padding="8">
         <ui:LyricCanvasControl x:Name="PreviewCanvas" />
       </Border>
 

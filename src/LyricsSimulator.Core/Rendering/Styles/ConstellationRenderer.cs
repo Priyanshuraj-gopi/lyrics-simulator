@@ -51,51 +51,69 @@ public sealed class ConstellationRenderer : ILyricRenderer
             return;
         }
 
-        float spaceW = scratch.MeasureTextWithFallback(" ", scratch.DisplayFont);
-        float totalW = 0f;
-        for (int i = 0; i < line.Words.Count; i++)
+        int n = line.Words.Count;
+        // Scatter word nodes chaotically across the full 2D canvas using deterministic cell-shuffled jitter
+        int cols = Math.Max(2, (int)Math.Ceiling(Math.Sqrt(n * (size.Width / Math.Max(1f, size.Height)))));
+        int rows = Math.Max(2, (int)Math.Ceiling((double)n / cols));
+        int totalCells = cols * rows;
+        Span<int> cellPerm = totalCells <= 64 ? stackalloc int[totalCells] : new int[totalCells];
+        for (int i = 0; i < totalCells; i++) cellPerm[i] = i;
+        uint shuffle = seed ^ (uint)(active * 2654435761u);
+        for (int i = totalCells - 1; i > 0; i--)
         {
-            totalW += scratch.MeasureTextWithFallback(line.Words[i].Text, scratch.DisplayFont);
-            if (line.Words[i].TrailingSpace && i < line.Words.Count - 1) totalW += spaceW;
+            shuffle = shuffle * 1664525u + 1013904223u;
+            int j = (int)(shuffle % (uint)(i + 1));
+            (cellPerm[i], cellPerm[j]) = (cellPerm[j], cellPerm[i]);
         }
 
-        float startX = Math.Max(28f, size.Width * 0.5f - totalW * 0.5f);
-        float baseY = size.Height * 0.58f;
-        float x = startX;
+        float cellW = Math.Max(40f, (size.Width - 64f) / cols);
+        float cellH = Math.Max(28f, (size.Height - 48f) / rows);
         float prevNodeX = 0f, prevNodeY = 0f;
 
-        for (int w = 0; w < line.Words.Count; w++)
+        for (int w = 0; w < n; w++)
         {
             var word = line.Words[w];
             float wordW = scratch.MeasureTextWithFallback(word.Text, scratch.DisplayFont);
-            float waveY = baseY + MathF.Sin((active * 1.7f) + w * 0.85f) * MathF.Min(14f, size.Height * 0.08f);
-            float nodeX = x + wordW * 0.5f;
-            float nodeY = Math.Max(20f, waveY - fontSize * 1.05f);
+            int cellIdx = cellPerm[w % totalCells];
+            int cx = cellIdx % cols;
+            int cy = cellIdx / cols;
+
+            uint h = (seed ^ (uint)(w * 747796405u + active * 2891336453u)) * 277803737u;
+            float jx = ((h & 0xFF) / 255f - 0.5f) * cellW * 0.55f;
+            float jy = (((h >> 8) & 0xFF) / 255f - 0.5f) * cellH * 0.55f;
+            float driftX = MathF.Sin((float)(frame.PositionMs * 0.0014) + w * 2.1f) * 4f;
+            float driftY = MathF.Cos((float)(frame.PositionMs * 0.0011) + w * 1.7f) * 4f;
+
+            float rawCenterX = 32f + (cx + 0.5f) * cellW + jx + driftX;
+            float halfW = Math.Min(wordW * 0.5f, size.Width * 0.42f);
+            float nodeX = Math.Clamp(rawCenterX, 22f + halfW, Math.Max(22f + halfW, size.Width - 22f - halfW));
+            float wordY = Math.Clamp(32f + (cy + 0.55f) * cellH + jy + driftY, 34f, size.Height - 16f);
+            float nodeY = Math.Max(18f, wordY - fontSize * 0.95f);
 
             bool lit = w <= frame.ActiveWordIndex;
+            bool isCurrent = w == frame.ActiveWordIndex;
             if (w > 0)
             {
-                scratch.StrokePaint.Color = lit ? FisheyeRenderer.WithAlpha(accent, 0.70f) : FisheyeRenderer.WithAlpha(muted, 0.25f);
-                scratch.StrokePaint.StrokeWidth = lit ? 1.4f : 0.8f;
+                scratch.StrokePaint.Color = lit ? FisheyeRenderer.WithAlpha(accent, 0.72f) : FisheyeRenderer.WithAlpha(muted, 0.28f);
+                scratch.StrokePaint.StrokeWidth = lit ? 1.4f : 0.85f;
                 canvas.DrawLine(prevNodeX, prevNodeY, nodeX, nodeY, scratch.StrokePaint);
             }
 
-            if (w == frame.ActiveWordIndex)
+            if (isCurrent)
             {
-                scratch.GlowPaint.Color = FisheyeRenderer.WithAlpha(accent, 0.55f);
-                canvas.DrawCircle(nodeX, nodeY, 6f, scratch.GlowPaint);
+                scratch.GlowPaint.Color = FisheyeRenderer.WithAlpha(accent, 0.60f);
+                canvas.DrawCircle(nodeX, nodeY, 6.5f, scratch.GlowPaint);
             }
             scratch.FillPaint.Color = lit ? accent : FisheyeRenderer.WithAlpha(muted, 0.45f);
-            canvas.DrawCircle(nodeX, nodeY, w == frame.ActiveWordIndex ? 3.5f : 2.2f, scratch.FillPaint);
+            canvas.DrawCircle(nodeX, nodeY, isCurrent ? 3.8f : 2.3f, scratch.FillPaint);
 
-            scratch.FillPaint.Color = w == frame.ActiveWordIndex
+            scratch.FillPaint.Color = isCurrent
                 ? accent
-                : (lit ? primary : FisheyeRenderer.WithAlpha(muted, 0.50f));
-            scratch.DrawTextWithFallback(canvas, word.Text, x, waveY, SKTextAlign.Left, scratch.DisplayFont, scratch.FillPaint, outline);
+                : (lit ? primary : FisheyeRenderer.WithAlpha(muted, 0.48f));
+            scratch.DrawTextWithFallback(canvas, word.Text, nodeX, wordY, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint, outline);
 
             prevNodeX = nodeX;
             prevNodeY = nodeY;
-            x += wordW + (word.TrailingSpace ? spaceW : 0f);
         }
         canvas.Restore();
     }

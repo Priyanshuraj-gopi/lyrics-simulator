@@ -57,6 +57,7 @@ public partial class OverlayWindow : Window
         }
         UpdateOffsetText();
         UpdateStyleLabel(RendererRegistry.GetById(settings.ActiveStyleId).DisplayName);
+        SyncBackdrop(settings.BackdropOpacity);
     }
 
     public void UpdateStyleLabel(string displayName)
@@ -72,8 +73,22 @@ public partial class OverlayWindow : Window
         Win32Interop.ApplyOverlayStyle(_hwnd, locked);
     }
 
-    public void RenderFrame(ILyricRenderer renderer, in LyricFrame frame, in StyleTheme theme) =>
+    public void RenderFrame(ILyricRenderer renderer, in LyricFrame frame, in StyleTheme theme)
+    {
+        SyncBackdrop(theme.BackdropOpacity);
         Canvas.UpdateState(renderer, in frame, in theme);
+    }
+
+    private void SyncBackdrop(float backdropOpacity)
+    {
+        if (FrostedBackdrop == null) return;
+        bool show = backdropOpacity > 0.01f;
+        if (FrostedBackdrop.IsVisible != show)
+            FrostedBackdrop.IsVisible = show;
+        double targetAlpha = Math.Clamp(backdropOpacity * 1.15, 0.0, 1.0);
+        if (Math.Abs(FrostedBackdrop.Opacity - targetAlpha) > 0.01)
+            FrostedBackdrop.Opacity = targetAlpha;
+    }
 
     public void UpdateOffsetText()
     {

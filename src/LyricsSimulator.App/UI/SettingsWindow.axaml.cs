@@ -49,8 +49,8 @@ public partial class SettingsWindow : Window
         InitializeComponent();
 
         _styleCards = RendererRegistry.All.Select(r => new StyleCard(r, GetTagline(r.Id))).ToList();
-        StyleList.ItemsSource = _styleCards;
-        StyleList.SelectedItem = _styleCards.FirstOrDefault(c => string.Equals(c.Id, settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase)) ?? _styleCards[0];
+        StyleCombo.ItemsSource = _styleCards;
+        StyleCombo.SelectedItem = _styleCards.FirstOrDefault(c => string.Equals(c.Id, settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase)) ?? _styleCards[0];
 
         AlbumPaletteCheck.IsChecked = settings.UseAlbumPalette;
         FullscreenHideCheck.IsChecked = settings.HideInFullscreen;
@@ -146,7 +146,7 @@ public partial class SettingsWindow : Window
     public void SyncSelectedStyle(string styleId)
     {
         _loading = true;
-        StyleList.SelectedItem = _styleCards.FirstOrDefault(c => string.Equals(c.Id, styleId, StringComparison.OrdinalIgnoreCase)) ?? _styleCards[0];
+        StyleCombo.SelectedItem = _styleCards.FirstOrDefault(c => string.Equals(c.Id, styleId, StringComparison.OrdinalIgnoreCase)) ?? _styleCards[0];
         _loading = false;
         RenderPreview();
     }
@@ -159,12 +159,13 @@ public partial class SettingsWindow : Window
 
     private static string GetTagline(string id) => id switch
     {
-        "fisheye" => "Focused center scale & glow sweep",
+        "fisheye" => "Convex optical lens bulge & word zoom",
         "wall3d" => "Receding perspective lyric plane",
-        "messages" => "Editorial alternating speech pills",
+        "messages" => "Last 3 stacked pills & live active bubble",
         "codestyle" => "Monospace buffer, comments & cursor",
-        "branches" => "Spine timeline & per-word nodes",
-        "constellation" => "Star-linked drifting vertices",
+        "branches" => "Central trunk & haphazard lyric branches",
+        "constellation" => "Chaotic 2D word scatter & star links",
+        "emojistream" => "Flowing beats & mood-reactive emojis",
         _ => "Visual lyric style"
     };
 
@@ -202,7 +203,7 @@ public partial class SettingsWindow : Window
     private void OnStyleSelectionChanged(object? sender, SelectionChangedEventArgs e)
     {
         if (_loading) return;
-        if (StyleList.SelectedItem is StyleCard card)
+        if (StyleCombo.SelectedItem is StyleCard card)
         {
             _settings.ActiveStyleId = card.Id;
             SettingsStore.Save(_settings);

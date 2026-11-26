@@ -8,12 +8,24 @@
         MinWidth="360"
         MinHeight="120"
         WindowDecorations="None"
-        TransparencyLevelHint="Transparent"
+        TransparencyLevelHint="AcrylicBlur, Transparent"
         Background="Transparent"
         Topmost="True"
         ShowInTaskbar="False"
         CanResize="True">
   <Grid>
+    <ExperimentalAcrylicBorder x:Name="FrostedBackdrop"
+                               IsHitTestVisible="False"
+                               Margin="8"
+                               CornerRadius="16">
+      <ExperimentalAcrylicBorder.Material>
+        <ExperimentalAcrylicMaterial BackgroundSource="Digger"
+                                     TintColor="#0B0D12"
+                                     TintOpacity="0.62"
+                                     MaterialOpacity="0.32"
+                                     FallbackColor="#660B0D12" />
+      </ExperimentalAcrylicBorder.Material>
+    </ExperimentalAcrylicBorder>
     <ui:LyricCanvasControl x:Name="Canvas" />
 
     <!-- Drag / Calibrate chrome: visible ONLY when unlocked (Ctrl+Alt+L) -->
