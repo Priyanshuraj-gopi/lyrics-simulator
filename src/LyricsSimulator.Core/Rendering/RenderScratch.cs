@@ -17,8 +17,25 @@ public sealed class RenderScratch : IDisposable
     private readonly Dictionary<(nint PrimaryHandle, int Codepoint), SKTypeface> _codepointCache = new();
     private readonly List<GlyphRun> _runs = new(16);
 
+    private string _activeFontFamily = "Segoe UI Variable Display";
+    private SKTypeface? _customDisplayTypeface;
+    private string _cachedArtKey = string.Empty;
+    private int _cachedArtLength;
+    private SKImage? _cachedArtImage;
+    private SKImage? _cachedBlurImage;
+    private SKImage? _prevBlurImage;
+    private float _blurFade = 1f;
+
     public SKPaint FillPaint { get; } = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
     public SKPaint StrokePaint { get; } = new() { IsAntialias = true, Style = SKPaintStyle.Stroke };
+    public SKPaint DitherPaint { get; } = new()
+    {
+        IsAntialias = false,
+        Style = SKPaintStyle.Fill,
+        Color = new SKColor(255, 255, 255, 8),
+        BlendMode = SKBlendMode.SoftLight,
+        Shader = SKShader.CreatePerlinNoiseFractalNoise(0.85f, 0.85f, 1, 0f)
+    };
     public SKPaint OutlinePaint { get; } = new()
     {
         IsAntialias = true,
@@ -101,26 +118,31 @@ public sealed class RenderScratch : IDisposable
             OutlinePaint.Color = new SKColor(12, 13, 16, (byte)((210 * paint.Color.Alpha) / 255));
 
         SKTypeface original = font.Typeface;
-        if (_runs.Count == 1)
+        try
         {
-            font.Typeface = _runs[0].Typeface;
-            if (drawOutline)
-                canvas.DrawText(text, cursorX, y, SKTextAlign.Left, font, OutlinePaint);
-            canvas.DrawText(text, cursorX, y, SKTextAlign.Left, font, paint);
-            font.Typeface = original;
-            return;
-        }
+            if (_runs.Count == 1)
+            {
+                font.Typeface = _runs[0].Typeface;
+                if (drawOutline)
+                    canvas.DrawText(text, cursorX, y, SKTextAlign.Left, font, OutlinePaint);
+                canvas.DrawText(text, cursorX, y, SKTextAlign.Left, font, paint);
+                return;
+            }
 
-        foreach (var r in _runs)
-        {
-            string segment = text.Substring(r.Start, r.Length);
-            font.Typeface = r.Typeface;
-            if (drawOutline)
-                canvas.DrawText(segment, cursorX, y, SKTextAlign.Left, font, OutlinePaint);
-            canvas.DrawText(segment, cursorX, y, SKTextAlign.Left, font, paint);
-            cursorX += r.Width;
+            foreach (var r in _runs)
+            {
+                string segment = text.Substring(r.Start, r.Length);
+                font.Typeface = r.Typeface;
+                if (drawOutline)
+                    canvas.DrawText(segment, cursorX, y, SKTextAlign.Left, font, OutlinePaint);
+                canvas.DrawText(segment, cursorX, y, SKTextAlign.Left, font, paint);
+                cursorX += r.Width;
+            }
         }
-        font.Typeface = original;
+        finally
+        {
+            font.Typeface = original;
+        }
     }
 
     private float BuildRuns(string text, SKFont font)
@@ -132,35 +154,40 @@ public sealed class RenderScratch : IDisposable
         int runStart = 0;
         float totalW = 0f;
 
-        // Iterate grapheme clusters without allocating per-element strings so ZWJ emoji and combining marks stay intact
-        int idx = 0;
-        while (idx < text.Length)
+        try
         {
-            int elemLen = Math.Max(1, StringInfo.GetNextTextElementLength(text.AsSpan(idx)));
-            int cp = PickClusterRepresentativeCodepoint(text.AsSpan(idx, elemLen));
-            SKTypeface tf = ResolveTypeface(cp, primary);
+            // Iterate grapheme clusters without allocating per-element strings so ZWJ emoji and combining marks stay intact
+            int idx = 0;
+            while (idx < text.Length)
+            {
+                int elemLen = Math.Max(1, StringInfo.GetNextTextElementLength(text.AsSpan(idx)));
+                int cp = PickClusterRepresentativeCodepoint(text.AsSpan(idx, elemLen));
+                SKTypeface tf = ResolveTypeface(cp, primary);
 
-            if (!ReferenceEquals(tf, currentTf) && idx > runStart)
+                if (!ReferenceEquals(tf, currentTf) && idx > runStart)
+                {
+                    font.Typeface = currentTf;
+                    float w = font.MeasureText(text.AsSpan(runStart, idx - runStart));
+                    _runs.Add(new GlyphRun(runStart, idx - runStart, w, currentTf));
+                    totalW += w;
+                    runStart = idx;
+                }
+                currentTf = tf;
+                idx += elemLen;
+            }
+
+            if (runStart < text.Length)
             {
                 font.Typeface = currentTf;
-                float w = font.MeasureText(text.AsSpan(runStart, idx - runStart));
-                _runs.Add(new GlyphRun(runStart, idx - runStart, w, currentTf));
+                float w = font.MeasureText(text.AsSpan(runStart, text.Length - runStart));
+                _runs.Add(new GlyphRun(runStart, text.Length - runStart, w, currentTf));
                 totalW += w;
-                runStart = idx;
             }
-            currentTf = tf;
-            idx += elemLen;
         }
-
-        if (runStart < text.Length)
+        finally
         {
-            font.Typeface = currentTf;
-            float w = font.MeasureText(text.AsSpan(runStart, text.Length - runStart));
-            _runs.Add(new GlyphRun(runStart, text.Length - runStart, w, currentTf));
-            totalW += w;
+            font.Typeface = original;
         }
-
-        font.Typeface = original;
         return totalW;
     }
 
@@ -219,11 +246,114 @@ public sealed class RenderScratch : IDisposable
     public float SmoothTimeSec { get; private set; }
     public uint SmoothAccentArgb { get; private set; } = 0xFFE5A93C;
     public uint SmoothBackdropArgb { get; private set; } = 0xFF101218;
+    public uint SmoothBezelPrimaryArgb { get; private set; } = 0xFFE5A93C;
+    public uint SmoothBezelSecondaryArgb { get; private set; } = 0xFF9CA3AF;
     public bool IsFullScreen { get; private set; }
+    public bool IsLightBackdrop { get; private set; }
+    public bool UseVisualBackdrop { get; private set; }
+    public byte[]? CurrentThumbnailBytes { get; private set; }
+    public string CurrentTrackKey { get; private set; } = string.Empty;
+
+    public void EnsureDisplayFont(string? family)
+    {
+        string target = string.IsNullOrWhiteSpace(family) ? "Segoe UI Variable Display" : family.Trim();
+        if (string.Equals(_activeFontFamily, target, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _activeFontFamily = target;
+        var next = CreatePreferredTypeface(
+            new SKFontStyle(SKFontStyleWeight.SemiBold, SKFontStyleWidth.Normal, SKFontStyleSlant.Upright),
+            target,
+            "Segoe UI Variable Display",
+            "Segoe UI",
+            "Inter");
+        var prev = _customDisplayTypeface;
+        _customDisplayTypeface = next;
+        DisplayFont.Typeface = next;
+        prev?.Dispose();
+    }
+
+    public SKImage? GetOrDecodeAlbumArt(string trackKey, byte[]? thumbnailBytes)
+    {
+        if (thumbnailBytes == null || thumbnailBytes.Length == 0)
+            return null;
+
+        string effectiveKey = string.IsNullOrEmpty(trackKey) ? $"len:{thumbnailBytes.Length}" : trackKey;
+        if (_cachedArtImage != null && _cachedArtLength == thumbnailBytes.Length && string.Equals(_cachedArtKey, effectiveKey, StringComparison.Ordinal))
+            return _cachedArtImage;
+
+        _cachedArtImage?.Dispose();
+        _prevBlurImage?.Dispose();
+        _prevBlurImage = _cachedBlurImage;
+        _blurFade = _prevBlurImage != null ? 0f : 1f;
+        _cachedArtImage = null;
+        _cachedBlurImage = null;
+        _cachedArtKey = effectiveKey;
+        _cachedArtLength = thumbnailBytes.Length;
+
+        try
+        {
+            using var decoded = SKBitmap.Decode(thumbnailBytes);
+            if (decoded == null) return null;
+            _cachedArtImage = SKImage.FromBitmap(decoded);
+            return _cachedArtImage;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public SKImage? PreviousBlurredBackdrop => _prevBlurImage;
+    public float BlurredBackdropFade => _blurFade;
+
+    public SKImage? GetOrCreateBlurredBackdrop(string trackKey, byte[]? thumbnailBytes)
+    {
+        var art = GetOrDecodeAlbumArt(trackKey, thumbnailBytes);
+        if (art == null) return null;
+        if (_cachedBlurImage != null) return _cachedBlurImage;
+
+        try
+        {
+            using var surface = SKSurface.Create(new SKImageInfo(128, 128, SKColorType.Rgba8888, SKAlphaType.Premul));
+            if (surface == null) return null;
+            // Ambient-Light-style wide blur + 1.32x saturation lift so dark artwork blooms vividly
+            const float sat = 1.32f;
+            float inv = (1f - sat);
+            float lr = 0.2126f * inv, lg = 0.7152f * inv, lb = 0.0722f * inv;
+            float[] satMatrix =
+            [
+                lr + sat, lg, lb, 0, 0,
+                lr, lg + sat, lb, 0, 0,
+                lr, lg, lb + sat, 0, 0,
+                0, 0, 0, 1, 0
+            ];
+            using var satFilter = SKColorFilter.CreateColorMatrix(satMatrix);
+            using var blurFilter = SKImageFilter.CreateBlur(24f, 24f);
+            using var paint = new SKPaint { IsAntialias = true, ImageFilter = blurFilter, ColorFilter = satFilter };
+            surface.Canvas.Clear(SKColors.Transparent);
+            surface.Canvas.DrawImage(art, new SKRect(0, 0, 128, 128), paint);
+            _cachedBlurImage = surface.Snapshot();
+            return _cachedBlurImage;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     public void BeginFrame(in LyricFrame frame, in StyleTheme theme)
     {
+        EnsureDisplayFont(theme.FontFamily);
         IsFullScreen = theme.IsFullScreen;
+        IsLightBackdrop = theme.IsLightBackdrop;
+        UseVisualBackdrop = theme.UseVisualBackdrop;
+        CurrentThumbnailBytes = frame.ThumbnailBytes;
+        CurrentTrackKey = string.IsNullOrEmpty(frame.TrackKey) ? $"{frame.Artist}|{frame.TrackTitle}" : frame.TrackKey;
+
+        uint targetBezelPrimary = theme.BezelPrimaryArgb != 0 ? theme.BezelPrimaryArgb : theme.AccentArgb;
+        uint targetBezelSecondary = theme.BezelSecondaryArgb != 0 ? theme.BezelSecondaryArgb : theme.SecondaryArgb;
+
         long now = Stopwatch.GetTimestamp();
         float dt = _animInit
             ? (float)Math.Clamp((now - _lastAnimTicks) / (double)Stopwatch.Frequency, 0.0005, 0.05)
@@ -248,12 +378,16 @@ public sealed class RenderScratch : IDisposable
             {
                 SmoothAccentArgb = theme.AccentArgb;
                 SmoothBackdropArgb = theme.BackdropArgb;
+                SmoothBezelPrimaryArgb = targetBezelPrimary;
+                SmoothBezelSecondaryArgb = targetBezelSecondary;
             }
             else
             {
                 float cRate = 1f - MathF.Exp(-6f * dt);
                 SmoothAccentArgb = LerpArgb(SmoothAccentArgb, theme.AccentArgb, cRate);
                 SmoothBackdropArgb = LerpArgb(SmoothBackdropArgb, theme.BackdropArgb, cRate);
+                SmoothBezelPrimaryArgb = LerpArgb(SmoothBezelPrimaryArgb, targetBezelPrimary, cRate);
+                SmoothBezelSecondaryArgb = LerpArgb(SmoothBezelSecondaryArgb, targetBezelSecondary, cRate);
             }
             _animInit = true;
         }
@@ -273,6 +407,18 @@ public sealed class RenderScratch : IDisposable
             float colorAlpha = 1f - MathF.Exp(-5.5f * dt);
             SmoothAccentArgb = LerpArgb(SmoothAccentArgb, theme.AccentArgb, colorAlpha);
             SmoothBackdropArgb = LerpArgb(SmoothBackdropArgb, theme.BackdropArgb, colorAlpha);
+            SmoothBezelPrimaryArgb = LerpArgb(SmoothBezelPrimaryArgb, targetBezelPrimary, colorAlpha);
+            SmoothBezelSecondaryArgb = LerpArgb(SmoothBezelSecondaryArgb, targetBezelSecondary, colorAlpha);
+        }
+
+        if (_blurFade < 1f)
+        {
+            _blurFade = Math.Min(1f, _blurFade + dt * 2.2f);
+            if (_blurFade >= 1f)
+            {
+                _prevBlurImage?.Dispose();
+                _prevBlurImage = null;
+            }
         }
 
         _lastRawPosMs = frame.PositionMs;
@@ -295,12 +441,17 @@ public sealed class RenderScratch : IDisposable
     {
         FillPaint.Dispose();
         StrokePaint.Dispose();
+        DitherPaint.Dispose();
         OutlinePaint.Dispose();
         GlowPaint.Dispose();
         FullscreenGlowPaint.Dispose();
         Path.Dispose();
         DisplayFont.Dispose();
         MonoFont.Dispose();
+        _customDisplayTypeface?.Dispose();
+        _cachedArtImage?.Dispose();
+        _cachedBlurImage?.Dispose();
+        _prevBlurImage?.Dispose();
         foreach (var tf in _fallbackTypefaces.Values) tf.Dispose();
         _fallbackTypefaces.Clear();
         _codepointCache.Clear();

@@ -75,9 +75,7 @@ public sealed class FisheyeRenderer : ILyricRenderer
                 continue;
             }
 
-            int smoothWordIdx = Math.Clamp((int)MathF.Floor(scratch.SmoothWord), 0, Math.Max(0, line.Words.Count - 1));
-            float smoothWordFrac = Math.Clamp(scratch.SmoothWord - smoothWordIdx, 0f, 1f);
-            DrawFisheyeFocalLine(canvas, centerX, y + targetSize * 0.34f, maxW, line, smoothWordIdx, smoothWordFrac, theme, scratch);
+            DrawFisheyeFocalLine(canvas, centerX, y + targetSize * 0.34f, maxW, line, frame.ActiveWordIndex, frame.ActiveWordProgress, theme, scratch);
         }
         canvas.Restore();
     }
@@ -90,9 +88,33 @@ public sealed class FisheyeRenderer : ILyricRenderer
             var bg = new SKColor(scratch.SmoothBackdropArgb);
             var accent = new SKColor(scratch.SmoothAccentArgb);
 
+            // Optional Visual Backdrop: blurred full-bleed album-art canvas + temporal crossfade + contrast scrim
+            if (scratch.UseVisualBackdrop)
+            {
+                var blurred = scratch.GetOrCreateBlurredBackdrop(scratch.CurrentTrackKey, scratch.CurrentThumbnailBytes);
+                if (blurred != null)
+                {
+                    canvas.Save();
+                    scratch.Path.Reset();
+                    scratch.Path.AddRoundRect(rect, radius, radius);
+                    canvas.ClipPath(scratch.Path, antialias: true);
+                    float maxAlpha = Math.Clamp(backdropOpacity * 240f, 90f, 235f);
+                    float fade = scratch.BlurredBackdropFade;
+                    if (fade < 0.99f && scratch.PreviousBlurredBackdrop is { } prevBlur)
+                        DrawAspectFillImage(canvas, prevBlur, rect, (byte)(maxAlpha * (1f - fade)), scratch);
+                    DrawAspectFillImage(canvas, blurred, rect, (byte)(maxAlpha * fade), scratch);
+                    byte scrimAlpha = (byte)(scratch.IsLightBackdrop ? 85 : 110);
+                    scratch.FillPaint.Color = scratch.IsLightBackdrop
+                        ? new SKColor(bg.Red, bg.Green, bg.Blue, scrimAlpha)
+                        : new SKColor(10, 12, 16, scrimAlpha);
+                    canvas.DrawRect(rect, scratch.FillPaint);
+                    canvas.Restore();
+                }
+            }
+
             // Apple optical glass wash over native frosted blur: clear album-tinted gradient + luminous top specular edge
-            byte topAlpha = (byte)Math.Clamp(backdropOpacity * 72f, 8, 76);
-            byte botAlpha = (byte)Math.Clamp(backdropOpacity * 102f, 12, 108);
+            byte topAlpha = (byte)Math.Clamp(backdropOpacity * (scratch.IsLightBackdrop ? 165f : 72f), 8, 175);
+            byte botAlpha = (byte)Math.Clamp(backdropOpacity * (scratch.IsLightBackdrop ? 190f : 102f), 12, 200);
             var topTint = new SKColor(
                 (byte)Math.Min(255, bg.Red + 12),
                 (byte)Math.Min(255, bg.Green + 12),
@@ -111,20 +133,30 @@ public sealed class FisheyeRenderer : ILyricRenderer
                 scratch.FillPaint.Shader = null;
             }
 
-            // Clean album-color radial glow shimmer anchored gently behind top focus
+            // Power-curve multi-stop ambient aura + subtle debanding dither (eliminates 8-bit gradient banding)
             canvas.Save();
-            canvas.ClipRect(rect);
-            byte auraAlpha = (byte)Math.Clamp(backdropOpacity * 68f, 8, 64);
+            scratch.Path.Reset();
+            scratch.Path.AddRoundRect(rect, radius, radius);
+            canvas.ClipPath(scratch.Path, antialias: true);
+            byte auraPeak = (byte)Math.Clamp(backdropOpacity * 76f, 10, 72);
             using (var auraShader = SKShader.CreateRadialGradient(
-                new SKPoint(rect.Left + rect.Width * 0.35f, rect.Top + rect.Height * 0.18f),
-                Math.Max(rect.Width * 0.62f, 150f),
-                [new SKColor(accent.Red, accent.Green, accent.Blue, auraAlpha), SKColors.Transparent],
+                new SKPoint(rect.Left + rect.Width * 0.35f, rect.Top + rect.Height * 0.22f),
+                Math.Max(rect.Width * 0.72f, 170f),
+                [
+                    new SKColor(accent.Red, accent.Green, accent.Blue, auraPeak),
+                    new SKColor(accent.Red, accent.Green, accent.Blue, (byte)(auraPeak * 0.56f)),
+                    new SKColor(accent.Red, accent.Green, accent.Blue, (byte)(auraPeak * 0.22f)),
+                    new SKColor(accent.Red, accent.Green, accent.Blue, (byte)(auraPeak * 0.05f)),
+                    SKColors.Transparent
+                ],
+                [0.0f, 0.28f, 0.56f, 0.80f, 1.0f],
                 SKShaderTileMode.Clamp))
             {
                 scratch.FillPaint.Shader = auraShader;
                 canvas.DrawRect(rect, scratch.FillPaint);
                 scratch.FillPaint.Shader = null;
             }
+            canvas.DrawRect(rect, scratch.DitherPaint);
             canvas.Restore();
 
             // Crisp 1px optical specular rim (top bright highlight fading into album-tinted edge)
@@ -145,6 +177,34 @@ public sealed class FisheyeRenderer : ILyricRenderer
 
         if (scratch.IsFullScreen)
             DrawFullscreenBorderGlow(canvas, size, scratch);
+    }
+
+    internal static void DrawAspectFillImage(SKCanvas canvas, SKImage image, SKRect dest, byte alpha = 255, RenderScratch? scratch = null)
+    {
+        if (image.Width <= 0 || image.Height <= 0 || dest.Width <= 0 || dest.Height <= 0)
+            return;
+        float scale = Math.Max(dest.Width / image.Width, dest.Height / image.Height);
+        float drawW = image.Width * scale;
+        float drawH = image.Height * scale;
+        float left = dest.Left + (dest.Width - drawW) * 0.5f;
+        float top = dest.Top + (dest.Height - drawH) * 0.5f;
+        var drawRect = new SKRect(left, top, left + drawW, top + drawH);
+        if (alpha >= 254)
+        {
+            canvas.DrawImage(image, drawRect);
+        }
+        else if (scratch != null)
+        {
+            var prev = scratch.FillPaint.Color;
+            scratch.FillPaint.Color = new SKColor(255, 255, 255, alpha);
+            canvas.DrawImage(image, drawRect, scratch.FillPaint);
+            scratch.FillPaint.Color = prev;
+        }
+        else
+        {
+            using var p = new SKPaint { IsAntialias = true, Color = new SKColor(255, 255, 255, alpha) };
+            canvas.DrawImage(image, drawRect, p);
+        }
     }
 
     internal static void DrawFullscreenBorderGlow(SKCanvas canvas, SKSize size, RenderScratch scratch)

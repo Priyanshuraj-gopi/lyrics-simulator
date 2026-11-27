@@ -5,7 +5,7 @@ using Windows.Storage.Streams;
 
 namespace LyricsSimulator.App.Platform;
 
-public sealed class MediaSessionService : IMediaSessionSource
+public sealed class MediaSessionService : IMediaSessionSource, IMediaTransportController
 {
     private const int MaxThumbnailBytes = 5 * 1024 * 1024;
     private readonly Lock _sessionLock = new();
@@ -19,6 +19,7 @@ public sealed class MediaSessionService : IMediaSessionSource
     private string _preferredPlayer = "Auto";
     private string _lastTrackKey = string.Empty;
     private bool _hasThumbnailForCurrentTrack;
+    private PlaybackCapabilities _currentCapabilities = PlaybackCapabilities.None;
 
     private bool _lastEmitValid;
     private bool _lastEmitPlaying;
@@ -29,10 +30,17 @@ public sealed class MediaSessionService : IMediaSessionSource
 
     public event Action<TrackInfo>? TrackChanged;
     public event Action<bool, double, double, DateTimeOffset, double>? PlaybackUpdated;
+    public event Action<PlaybackCapabilities>? CapabilitiesChanged;
+
+    public PlaybackCapabilities CurrentCapabilities
+    {
+        get { lock (_sessionLock) return _currentCapabilities; }
+    }
 
     public void SetPreferredPlayer(string preferred)
     {
-        _preferredPlayer = preferred;
+        lock (_sessionLock)
+            _preferredPlayer = preferred;
         AttachBestSession();
     }
 
@@ -108,6 +116,7 @@ public sealed class MediaSessionService : IMediaSessionSource
                 _lastTrackKey = string.Empty;
                 _hasThumbnailForCurrentTrack = false;
                 _lastEmitValid = false;
+                _currentCapabilities = PlaybackCapabilities.None;
                 emitIdle = true;
             }
         }
@@ -120,6 +129,7 @@ public sealed class MediaSessionService : IMediaSessionSource
         }
         else if (emitIdle)
         {
+            CapabilitiesChanged?.Invoke(PlaybackCapabilities.None);
             TrackChanged?.Invoke(TrackInfo.Empty);
             PlaybackUpdated?.Invoke(false, 0, 0, DateTimeOffset.UtcNow, 1.0);
         }
@@ -143,6 +153,10 @@ public sealed class MediaSessionService : IMediaSessionSource
             catch (COMException) { return null; }
         }
 
+        string? currentId = null;
+        try { currentId = mgr.GetCurrentSession()?.SourceAppUserModelId; }
+        catch (COMException) { }
+
         GlobalSystemMediaTransportControlsSession? best = null;
         int bestScore = -1;
 
@@ -155,14 +169,15 @@ public sealed class MediaSessionService : IMediaSessionSource
                 int score = playing ? 100 : 0;
 
                 // Explicit player pin outranks unpinned playing background tabs
-                if (_preferredPlayer.Equals("Spotify", StringComparison.OrdinalIgnoreCase) && id.Contains("Spotify", StringComparison.OrdinalIgnoreCase))
+                if (_preferredPlayer.Equals("Spotify", StringComparison.OrdinalIgnoreCase) && IsSpotifySession(id))
                     score += 200;
-                else if (_preferredPlayer.Equals("Apple Music", StringComparison.OrdinalIgnoreCase) && id.Contains("AppleMusic", StringComparison.OrdinalIgnoreCase))
+                else if (_preferredPlayer.Equals("Apple Music", StringComparison.OrdinalIgnoreCase) && IsAppleMusicSession(id))
                     score += 200;
-                else if (id.Contains("Spotify", StringComparison.OrdinalIgnoreCase))
-                    score += 20;
-                else if (id.Contains("AppleMusic", StringComparison.OrdinalIgnoreCase))
-                    score += 10;
+                else if (IsSpotifySession(id) || IsAppleMusicSession(id))
+                    score += 15;
+
+                if (!string.IsNullOrEmpty(currentId) && string.Equals(id, currentId, StringComparison.OrdinalIgnoreCase))
+                    score += 5;
 
                 if (score > bestScore)
                 {
@@ -177,6 +192,15 @@ public sealed class MediaSessionService : IMediaSessionSource
         try { return mgr.GetCurrentSession(); }
         catch (COMException) { return null; }
     }
+
+    private static bool IsSpotifySession(string id) =>
+        id.Contains("Spotify", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsAppleMusicSession(string id) =>
+        id.Contains("AppleMusic", StringComparison.OrdinalIgnoreCase)
+        || id.Contains("Apple Music", StringComparison.OrdinalIgnoreCase)
+        || id.Contains("iTunes", StringComparison.OrdinalIgnoreCase)
+        || id.Contains("Cider", StringComparison.OrdinalIgnoreCase);
 
     private void OnMediaPropertiesChanged(GlobalSystemMediaTransportControlsSession sender, MediaPropertiesChangedEventArgs args) =>
         ScheduleMediaRead(sender);
@@ -195,10 +219,17 @@ public sealed class MediaSessionService : IMediaSessionSource
             while (await timer.WaitForNextTickAsync(ct))
             {
                 GlobalSystemMediaTransportControlsSession? session;
+                bool activePlaying;
                 lock (_sessionLock)
                 {
                     if (_disposed) return;
                     session = _activeSession;
+                    activePlaying = _lastEmitValid && _lastEmitPlaying;
+                }
+                if (session == null || !activePlaying)
+                {
+                    AttachBestSession();
+                    lock (_sessionLock) { session = _activeSession; }
                 }
                 if (session != null)
                     EmitPlaybackAndTimeline(session, forceEmit: false);
@@ -221,29 +252,113 @@ public sealed class MediaSessionService : IMediaSessionSource
             var updated = tl?.LastUpdatedTime ?? DateTimeOffset.UtcNow;
             if (updated <= DateTimeOffset.UnixEpoch) updated = DateTimeOffset.UtcNow;
 
+            var ctrls = info?.Controls;
+            var caps = new PlaybackCapabilities(
+                HasSession: true,
+                CanPlayPause: ctrls != null && (ctrls.IsPlayEnabled || ctrls.IsPauseEnabled || ctrls.IsPlayPauseToggleEnabled),
+                CanNext: ctrls?.IsNextEnabled ?? false,
+                CanPrevious: ctrls?.IsPreviousEnabled ?? false,
+                CanSeek: ctrls?.IsPlaybackPositionEnabled ?? false);
+
+            bool capsChanged = false;
+            bool timelineChanged = false;
             lock (_sessionLock)
             {
                 if (_disposed || !ReferenceEquals(session, _activeSession)) return;
-                if (!forceEmit && _lastEmitValid &&
-                    _lastEmitPlaying == isPlaying &&
-                    Math.Abs(_lastEmitPosMs - posMs) < 1.0 &&
-                    Math.Abs(_lastEmitDurMs - durMs) < 1.0 &&
-                    _lastEmitUpdated == updated &&
-                    Math.Abs(_lastEmitRate - rate) < 0.001)
+                if (caps != _currentCapabilities)
                 {
-                    return;
+                    _currentCapabilities = caps;
+                    capsChanged = true;
                 }
-                _lastEmitValid = true;
-                _lastEmitPlaying = isPlaying;
-                _lastEmitPosMs = posMs;
-                _lastEmitDurMs = durMs;
-                _lastEmitUpdated = updated;
-                _lastEmitRate = rate;
+
+                timelineChanged = forceEmit || !_lastEmitValid ||
+                    _lastEmitPlaying != isPlaying ||
+                    Math.Abs(_lastEmitPosMs - posMs) >= 1.0 ||
+                    Math.Abs(_lastEmitDurMs - durMs) >= 1.0 ||
+                    _lastEmitUpdated != updated ||
+                    Math.Abs(_lastEmitRate - rate) >= 0.001;
+
+                if (timelineChanged)
+                {
+                    _lastEmitValid = true;
+                    _lastEmitPlaying = isPlaying;
+                    _lastEmitPosMs = posMs;
+                    _lastEmitDurMs = durMs;
+                    _lastEmitUpdated = updated;
+                    _lastEmitRate = rate;
+                }
             }
 
-            PlaybackUpdated?.Invoke(isPlaying, posMs, durMs, updated, rate);
+            if (capsChanged)
+                CapabilitiesChanged?.Invoke(caps);
+            if (timelineChanged)
+                PlaybackUpdated?.Invoke(isPlaying, posMs, durMs, updated, rate);
         }
         catch (COMException) { }
+    }
+
+    public async Task<bool> TryTogglePlayPauseAsync(CancellationToken ct = default)
+    {
+        var session = GetActiveSessionSnapshot();
+        if (session == null || ct.IsCancellationRequested) return false;
+        try { return await session.TryTogglePlayPauseAsync().AsTask(ct); }
+        catch (OperationCanceledException) { return false; }
+        catch (COMException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    public async Task<bool> TrySkipNextAsync(CancellationToken ct = default)
+    {
+        var session = GetActiveSessionSnapshot();
+        if (session == null || ct.IsCancellationRequested) return false;
+        try { return await session.TrySkipNextAsync().AsTask(ct); }
+        catch (OperationCanceledException) { return false; }
+        catch (COMException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    public async Task<bool> TrySkipPreviousAsync(CancellationToken ct = default)
+    {
+        var session = GetActiveSessionSnapshot();
+        if (session == null || ct.IsCancellationRequested) return false;
+        try { return await session.TrySkipPreviousAsync().AsTask(ct); }
+        catch (OperationCanceledException) { return false; }
+        catch (COMException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    public async Task<bool> TrySeekRelativeAsync(double deltaMs, CancellationToken ct = default)
+    {
+        var session = GetActiveSessionSnapshot();
+        if (session == null || ct.IsCancellationRequested) return false;
+        try
+        {
+            var tl = session.GetTimelineProperties();
+            if (tl == null) return false;
+            long currentTicks = tl.Position.Ticks;
+            var info = session.GetPlaybackInfo();
+            if (info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing &&
+                tl.LastUpdatedTime > DateTimeOffset.UnixEpoch)
+            {
+                double elapsedMs = Math.Max(0, (DateTimeOffset.UtcNow - tl.LastUpdatedTime).TotalMilliseconds) * (info.PlaybackRate ?? 1.0);
+                currentTicks += (long)Math.Round(elapsedMs * TimeSpan.TicksPerMillisecond);
+            }
+            long targetTicks = PlaybackCapabilities.ComputeClampedSeekTicks(
+                tl.StartTime.Ticks,
+                tl.EndTime.Ticks,
+                currentTicks,
+                deltaMs);
+            return await session.TryChangePlaybackPositionAsync(targetTicks).AsTask(ct);
+        }
+        catch (OperationCanceledException) { return false; }
+        catch (COMException) { return false; }
+        catch (InvalidOperationException) { return false; }
+    }
+
+    private GlobalSystemMediaTransportControlsSession? GetActiveSessionSnapshot()
+    {
+        lock (_sessionLock)
+            return _disposed ? null : _activeSession;
     }
 
     private void ScheduleMediaRead(GlobalSystemMediaTransportControlsSession session)
@@ -270,13 +385,20 @@ public sealed class MediaSessionService : IMediaSessionSource
                 if (props == null || token.IsCancellationRequested) return;
 
                 var tl = session.GetTimelineProperties();
-                double durMs = tl?.EndTime.TotalMilliseconds ?? 0;
+                double durMs = Math.Max(0, (tl?.EndTime.TotalMilliseconds ?? 0) - (tl?.StartTime.TotalMilliseconds ?? 0));
+                if (durMs <= 1000)
+                {
+                    // Apple Music often populates EndTime slightly after MediaPropertiesChanged
+                    await Task.Delay(160, token);
+                    tl = session.GetTimelineProperties();
+                    durMs = Math.Max(0, (tl?.EndTime.TotalMilliseconds ?? 0) - (tl?.StartTime.TotalMilliseconds ?? 0));
+                }
                 byte[]? thumb = await ReadThumbnailAsync(props.Thumbnail, token);
-                var track = new TrackInfo(
-                    session.SourceAppUserModelId ?? "",
-                    props.Title ?? "",
-                    props.Artist ?? "",
-                    props.AlbumTitle ?? "",
+                var track = TrackInfo.FromMediaProperties(
+                    session.SourceAppUserModelId,
+                    props.Title,
+                    props.Artist,
+                    props.AlbumTitle,
                     durMs,
                     thumb);
 

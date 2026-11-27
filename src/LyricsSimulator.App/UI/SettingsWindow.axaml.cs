@@ -56,9 +56,29 @@ public partial class SettingsWindow : Window
         StyleCombo.SelectedItem = _styleCards.FirstOrDefault(c => string.Equals(c.Id, settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase)) ?? _styleCards[0];
 
         AlbumPaletteCheck.IsChecked = settings.UseAlbumPalette;
+        VisualBackdropCheck.IsChecked = settings.UseVisualBackdrop;
+        TransportHudCheck.IsChecked = settings.ShowTransportHud;
         FullscreenHideCheck.IsChecked = settings.HideInFullscreen;
         NetEaseCheck.IsChecked = settings.EnableNetEaseFallback;
         StartupCheck.IsChecked = settings.StartWithWindows;
+        BezelEnabledCheck.IsChecked = settings.BezelEnabled;
+        BezelNotchCheck.IsChecked = settings.BezelNotchCompensation;
+        FontFamilyCombo.SelectedIndex = settings.FontFamily switch
+        {
+            "Segoe UI" => 1,
+            "Cascadia Mono" => 2,
+            "Consolas" => 3,
+            "Georgia" => 4,
+            "Bahnschrift" => 5,
+            _ => 0
+        };
+        BezelAnimCombo.SelectedIndex = settings.BezelAnimationMode switch
+        {
+            "MusicSync" => 1,
+            "Idle" => 2,
+            "NoAnimation" => 3,
+            _ => 0
+        };
         FontScaleSlider.Value = settings.FontSizePx / 28f;
         OpacitySlider.Value = settings.BackdropOpacity;
         PlayerCombo.SelectedIndex = settings.PreferredPlayer switch
@@ -220,8 +240,35 @@ public partial class SettingsWindow : Window
         try
         {
             AlbumPaletteCheck.IsChecked = _settings.UseAlbumPalette;
+            VisualBackdropCheck.IsChecked = _settings.UseVisualBackdrop;
+            TransportHudCheck.IsChecked = _settings.ShowTransportHud;
             FullscreenHideCheck.IsChecked = _settings.HideInFullscreen;
             NetEaseCheck.IsChecked = _settings.EnableNetEaseFallback;
+            BezelEnabledCheck.IsChecked = _settings.BezelEnabled;
+            BezelNotchCheck.IsChecked = _settings.BezelNotchCompensation;
+            FontFamilyCombo.SelectedIndex = _settings.FontFamily switch
+            {
+                "Segoe UI" => 1,
+                "Cascadia Mono" => 2,
+                "Consolas" => 3,
+                "Georgia" => 4,
+                "Bahnschrift" => 5,
+                _ => 0
+            };
+            BezelAnimCombo.SelectedIndex = _settings.BezelAnimationMode switch
+            {
+                "MusicSync" => 1,
+                "Idle" => 2,
+                "NoAnimation" => 3,
+                _ => 0
+            };
+            PlayerCombo.SelectedIndex = _settings.PreferredPlayer switch
+            {
+                "Spotify" => 1,
+                "Apple Music" => 2,
+                _ => 0
+            };
+            FpsCombo.SelectedIndex = _settings.MaxFps <= 30 ? 1 : 0;
             FontScaleSlider.Value = Math.Clamp(_settings.FontSizePx / 28f, FontScaleSlider.Minimum, FontScaleSlider.Maximum);
             OpacitySlider.Value = Math.Clamp(_settings.BackdropOpacity, OpacitySlider.Minimum, OpacitySlider.Maximum);
             UpdateReadouts();
@@ -240,8 +287,10 @@ public partial class SettingsWindow : Window
         "messages" => "Last 3 stacked pills & live active bubble",
         "codestyle" => "Monospace buffer, comments & cursor",
         "branches" => "Central trunk & haphazard lyric branches",
-        "constellation" => "Chaotic 2D word scatter & star links",
+        "constellation" => "4-point star nodes & fading constellation links",
         "emojistream" => "Flowing beats & mood-reactive emojis",
+        "retro-vinyl" => "Spinning album-art vinyl/CD disc & stacked lyrics",
+        "kinetic-echo" => "3-row hero word echo trail & tilted pill badge",
         _ => "Visual lyric style"
     };
 
@@ -257,12 +306,32 @@ public partial class SettingsWindow : Window
         };
         uint accent = _settings.UseAlbumPalette ? _previewAccentArgb : StyleTheme.StudioDefault.AccentArgb;
         uint backdrop = _settings.UseAlbumPalette ? _previewBackdropArgb : StyleTheme.StudioDefault.BackdropArgb;
+        uint textPrimary = _settings.OverrideLyricColors && _settings.CustomPrimaryTextArgb != 0
+            ? _settings.CustomPrimaryTextArgb
+            : StyleTheme.StudioDefault.TextPrimaryArgb;
+        uint textMuted = _settings.OverrideLyricColors && _settings.CustomSecondaryTextArgb != 0
+            ? _settings.CustomSecondaryTextArgb
+            : StyleTheme.StudioDefault.TextMutedArgb;
+        if (_settings.OverrideLyricColors && _settings.CustomActiveWordArgb != 0)
+            accent = _settings.CustomActiveWordArgb;
+        var bezelAnim = Enum.TryParse<BezelAnimationMode>(_settings.BezelAnimationMode, true, out var ba) ? ba : BezelAnimationMode.Default;
+        var vinylMode = Enum.TryParse<VinylAnimationMode>(_settings.VinylAnimationMode, true, out var vm) ? vm : VinylAnimationMode.Spin;
         var theme = StyleTheme.StudioDefault with
         {
             AccentArgb = accent,
+            TextPrimaryArgb = textPrimary,
+            TextMutedArgb = textMuted,
             BackdropArgb = backdrop,
             FontScale = (float)FontScaleSlider.Value,
-            BackdropOpacity = (float)OpacitySlider.Value
+            BackdropOpacity = (float)OpacitySlider.Value,
+            FontFamily = _settings.FontFamily,
+            VinylMode = vinylMode,
+            UseVisualBackdrop = _settings.UseVisualBackdrop,
+            BezelEnabled = _settings.BezelEnabled,
+            BezelAnimation = bezelAnim,
+            BezelThickness = _settings.BezelThickness,
+            BezelGlow = _settings.BezelGlow,
+            BezelNotchCompensation = _settings.BezelNotchCompensation
         };
         PreviewCanvas.UpdateState(renderer, in frame, in theme);
         double maxMs = Math.Max(1, ScrubSlider.Maximum);
@@ -306,11 +375,33 @@ public partial class SettingsWindow : Window
         if (_loading) return;
         bool paletteWas = _settings.UseAlbumPalette;
         _settings.UseAlbumPalette = AlbumPaletteCheck.IsChecked ?? true;
+        _settings.UseVisualBackdrop = VisualBackdropCheck.IsChecked ?? false;
+        _settings.ShowTransportHud = TransportHudCheck.IsChecked ?? true;
         _settings.HideInFullscreen = FullscreenHideCheck.IsChecked ?? true;
         _settings.EnableNetEaseFallback = NetEaseCheck.IsChecked ?? false;
+        _settings.BezelEnabled = BezelEnabledCheck.IsChecked ?? false;
+        _settings.BezelNotchCompensation = BezelNotchCheck.IsChecked ?? false;
         SettingsStore.Save(_settings);
         if (!paletteWas && _settings.UseAlbumPalette)
             PaletteToggleRequested?.Invoke();
+        SettingsChanged?.Invoke();
+        RenderPreview();
+    }
+
+    private void OnFontFamilyChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        _settings.FontFamily = (FontFamilyCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Segoe UI Variable Display";
+        SettingsStore.Save(_settings);
+        SettingsChanged?.Invoke();
+        RenderPreview();
+    }
+
+    private void OnBezelAnimChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_loading) return;
+        _settings.BezelAnimationMode = (BezelAnimCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Default";
+        SettingsStore.Save(_settings);
         SettingsChanged?.Invoke();
         RenderPreview();
     }
@@ -375,7 +466,8 @@ public partial class SettingsWindow : Window
     private void OnOpenCacheFolder(object? sender, RoutedEventArgs e)
     {
         Directory.CreateDirectory(SettingsStore.CacheDir);
-        Process.Start(new ProcessStartInfo("explorer.exe", SettingsStore.CacheDir) { UseShellExecute = true });
+        string launcher = OperatingSystem.IsMacOS() ? "open" : (OperatingSystem.IsWindows() ? "explorer.exe" : "xdg-open");
+        Process.Start(new ProcessStartInfo(launcher, SettingsStore.CacheDir) { UseShellExecute = true });
     }
 
     private void OnToggleDragMode(object? sender, RoutedEventArgs e) => DragModeRequested?.Invoke();

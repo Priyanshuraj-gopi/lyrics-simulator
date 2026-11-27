@@ -176,8 +176,10 @@ public sealed class RendererSmokeTests
     [Fact]
     public void RegistryIncludesEmojiPulse_AndMoodEmojiMappingWorks()
     {
-        Assert.Equal(7, RendererRegistry.All.Count);
+        Assert.Equal(9, RendererRegistry.All.Count);
         Assert.Contains(RendererRegistry.All, r => r.Id == "emojistream");
+        Assert.Contains(RendererRegistry.All, r => r.Id == "retro-vinyl");
+        Assert.Contains(RendererRegistry.All, r => r.Id == "kinetic-echo");
         Assert.Equal("❤️", EmojiStreamRenderer.PickMoodEmoji("My heart beats for you", 0));
         Assert.Equal("🌙", EmojiStreamRenderer.PickMoodEmoji("Under midnight stars", 1));
         Assert.Equal("🔥", EmojiStreamRenderer.PickMoodEmoji("Lights on fire now", 2));
@@ -322,5 +324,101 @@ public sealed class RendererSmokeTests
             }
         }
         return count;
+    }
+
+    [Fact]
+    public void RetroVinylAndKineticEcho_RenderAllModesWithSyntheticArtAndFallback()
+    {
+        using var artBmp = new SKBitmap(64, 64);
+        using (var ac = new SKCanvas(artBmp)) ac.Clear(new SKColor(245, 210, 38));
+        using var artImg = SKImage.FromBitmap(artBmp);
+        using var artData = artImg.Encode(SKEncodedImageFormat.Png, 100);
+        byte[] artBytes = artData.ToArray();
+
+        using var bmp = new SKBitmap(820, 240, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        using var scratch = new RenderScratch();
+
+        var frameWithArt = SampleLyrics.EvaluateAt(4200, true) with
+        {
+            ThumbnailBytes = artBytes,
+            TrackKey = "post|psycho"
+        };
+
+        var vinyl = new RetroVinylRenderer();
+        foreach (var mode in new[] { VinylAnimationMode.Spin, VinylAnimationMode.Flip3D, VinylAnimationMode.Rotate3D })
+        {
+            canvas.Clear(SKColors.Transparent);
+            var theme = StyleTheme.StudioDefault with { VinylMode = mode, UseVisualBackdrop = true, BackdropOpacity = 0.5f };
+            vinyl.Render(in frameWithArt, canvas, new SKSize(820, 240), in theme, scratch);
+            Assert.True(CountVisiblePixels(bmp) > 200);
+        }
+
+        // Kinetic Echo with plain LRC (Words empty) fallback
+        var plainLine = new LyricLine(0, 5000, "Rodeo lights up the night", []);
+        var plainFrame = new LyricFrame(2000, 5000, true, "Rodeo", "Travis Scott", 0, -1, 0f, [plainLine], ThumbnailBytes: artBytes, TrackKey: "travis|rodeo");
+        var kinetic = new KineticEchoRenderer();
+        canvas.Clear(SKColors.Transparent);
+        var kTheme = StyleTheme.StudioDefault with { FontFamily = "Segoe UI" };
+        kinetic.Render(in plainFrame, canvas, new SKSize(820, 240), in kTheme, scratch);
+        Assert.True(CountVisiblePixels(bmp) > 100);
+    }
+
+    [Fact]
+    public void AmbientBezelRenderer_DrawsEdgesWhenEnabledAndIsNoOpWhenDisabled()
+    {
+        using var bmp = new SKBitmap(600, 220, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var canvas = new SKCanvas(bmp);
+        using var scratch = new RenderScratch();
+        var frame = SampleLyrics.EvaluateAt(4200, true);
+
+        // Disabled -> zero pixels drawn
+        var disabledTheme = StyleTheme.StudioDefault with { BezelEnabled = false };
+        scratch.BeginFrame(in frame, in disabledTheme);
+        canvas.Clear(SKColors.Transparent);
+        AmbientBezelRenderer.Render(canvas, new SKSize(600, 220), in frame, in disabledTheme, scratch);
+        Assert.Equal(0, CountVisiblePixels(bmp));
+
+        // Enabled across all 4 animation modes + notch compensation
+        foreach (var mode in new[] { BezelAnimationMode.Default, BezelAnimationMode.MusicSync, BezelAnimationMode.Idle, BezelAnimationMode.NoAnimation })
+        {
+            var enabledTheme = StyleTheme.StudioDefault with
+            {
+                BezelEnabled = true,
+                BezelAnimation = mode,
+                BezelThickness = 18f,
+                BezelGlow = 0.8f,
+                BezelNotchCompensation = mode == BezelAnimationMode.Default
+            };
+            scratch.BeginFrame(in frame, in enabledTheme);
+            canvas.Clear(SKColors.Transparent);
+            AmbientBezelRenderer.Render(canvas, new SKSize(600, 220), in frame, in enabledTheme, scratch);
+            Assert.True(CountVisiblePixels(bmp) > 200, $"Bezel mode {mode} produced empty output");
+        }
+    }
+
+    [Fact]
+    public void PlaybackCapabilities_SeekClampingAndMockTransportContract()
+    {
+        long start = TimeSpan.FromSeconds(0).Ticks;
+        long end = TimeSpan.FromSeconds(180).Ticks;
+
+        // Forward +10s from 5s -> 15s
+        Assert.Equal(TimeSpan.FromSeconds(15).Ticks, PlaybackCapabilities.ComputeClampedSeekTicks(start, end, TimeSpan.FromSeconds(5).Ticks, 10_000));
+        // Backward -10s from 3s -> clamped to 0s
+        Assert.Equal(start, PlaybackCapabilities.ComputeClampedSeekTicks(start, end, TimeSpan.FromSeconds(3).Ticks, -10_000));
+        // Forward +10s from 175s -> clamped to 180s
+        Assert.Equal(end, PlaybackCapabilities.ComputeClampedSeekTicks(start, end, TimeSpan.FromSeconds(175).Ticks, 10_000));
+    }
+
+    [Fact]
+    public void RenderScratch_FontSwitchingAndDoubleDisposeAreSafe()
+    {
+        var scratch = new RenderScratch();
+        scratch.EnsureDisplayFont("Segoe UI");
+        scratch.EnsureDisplayFont("Cascadia Mono");
+        scratch.EnsureDisplayFont("NonExistentFontXYZ_999");
+        scratch.Dispose();
+        scratch.Dispose(); // Idempotent double-dispose must not throw
     }
 }

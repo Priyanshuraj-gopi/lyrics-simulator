@@ -98,7 +98,7 @@ public sealed class PaletteAndCacheTests
         {
             var handler = new StubHttpHandler(req =>
             {
-                string url = req.RequestUri!.ToString();
+                string url = req.RequestUri!.OriginalString;
                 if (url.Contains("music.163.com/api/search"))
                 {
                     // songs[0] is wrong 90s version; songs[1] matches 240s
@@ -256,7 +256,7 @@ public sealed class PaletteAndCacheTests
         {
             var handler = new StubHttpHandler(req =>
             {
-                string url = req.RequestUri!.ToString();
+                string url = req.RequestUri!.OriginalString;
                 if (url.Contains("/api/get")) return new HttpResponseMessage(HttpStatusCode.NotFound);
                 string json = """
                 [
@@ -299,6 +299,271 @@ public sealed class PaletteAndCacheTests
             await Task.WhenAll(Enumerable.Range(0, 4).Select(i =>
                 forbidSvc.GetLyricsAsync(track with { Title = $"Song{i}" }, true, enableNetEase: true)));
             Assert.True(forbidSvc.IsNetEaseBreakerOpen);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void AlbumPalette_AdaptiveDetectsBrightYellowWhiteMixedAndLowSaturation()
+    {
+        static byte[] EncodeSolid(SKColor color)
+        {
+            using var bmp = new SKBitmap(32, 32);
+            using (var c = new SKCanvas(bmp)) c.Clear(color);
+            using var img = SKImage.FromBitmap(bmp);
+            using var data = img.Encode(SKEncodedImageFormat.Png, 100);
+            return data.ToArray();
+        }
+
+        // Bright yellow (Psycho-style)
+        var yellow = AlbumPalette.ExtractAdaptivePalette(EncodeSolid(new SKColor(250, 218, 30)));
+        Assert.True(yellow.IsLightArtwork);
+        Assert.True(AlbumPalette.ComputeContrastRatio(new SKColor(yellow.TextPrimaryArgb), new SKColor(yellow.BackdropArgb)) >= 7.0);
+
+        // Pure white / low-saturation bright cover
+        var white = AlbumPalette.ExtractAdaptivePalette(EncodeSolid(new SKColor(248, 248, 250)));
+        Assert.True(white.IsLightArtwork);
+        Assert.True(AlbumPalette.ComputeContrastRatio(new SKColor(white.TextPrimaryArgb), new SKColor(white.BackdropArgb)) >= 7.0);
+
+        // Dark cover
+        var dark = AlbumPalette.ExtractAdaptivePalette(EncodeSolid(new SKColor(18, 24, 52)));
+        Assert.False(dark.IsLightArtwork);
+        Assert.True(AlbumPalette.ComputeContrastRatio(new SKColor(dark.TextPrimaryArgb), new SKColor(dark.BackdropArgb)) >= 7.0);
+
+        // Mixed bright/dark split cover
+        using var mixedBmp = new SKBitmap(32, 32);
+        using (var mc = new SKCanvas(mixedBmp))
+        {
+            mc.Clear(new SKColor(18, 18, 22));
+            using var p = new SKPaint { Color = new SKColor(245, 220, 45) };
+            mc.DrawRect(0, 0, 16, 32, p);
+        }
+        using var mixedImg = SKImage.FromBitmap(mixedBmp);
+        using var mixedData = mixedImg.Encode(SKEncodedImageFormat.Png, 100);
+        var mixed = AlbumPalette.ExtractAdaptivePalette(mixedData.ToArray());
+        Assert.True(AlbumPalette.ComputeContrastRatio(new SKColor(mixed.TextPrimaryArgb), new SKColor(mixed.BackdropArgb)) >= 4.5);
+
+        // Manual overrides & reset
+        var overridden = AlbumPalette.ApplyColorOverrides(yellow, true, 0xFF00AAFF, 0xFF101010, 0xFF555555);
+        Assert.Equal(0xFF00AAFFu, overridden.AccentArgb);
+        Assert.Equal(0xFF101010u, overridden.TextPrimaryArgb);
+        Assert.Equal(0xFF555555u, overridden.TextMutedArgb);
+
+        var reset = AlbumPalette.ApplyColorOverrides(yellow, false, 0xFF00AAFF, 0xFF101010, 0xFF555555);
+        Assert.Equal(yellow.AccentArgb, reset.AccentArgb);
+        Assert.Equal(yellow.TextPrimaryArgb, reset.TextPrimaryArgb);
+
+        // Two-color artwork produces distinct Primary vs Secondary clusters for bezel gradients
+        Assert.NotEqual(mixed.AccentArgb, mixed.SecondaryArgb);
+    }
+
+    [Fact]
+    public async Task LyricsService_TruncatedOrNonArray200Search_DoesNotWriteNegativeCache()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ls_badjson_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svc = new LyricsService(tempDir, new HttpClient(new StubHttpHandler(req =>
+            {
+                if (req.RequestUri!.OriginalString.Contains("/api/get"))
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"unexpected":"object"}""", Encoding.UTF8, "application/json")
+                };
+            })));
+
+            var track = new TrackInfo("Spotify", "BadJson", "Artist", "", 200_000, null);
+            var (_, state) = await svc.GetLyricsWithStateAsync(track, false, false);
+            Assert.Equal(LyricsLoadState.Failed, state);
+            Assert.Empty(Directory.GetFiles(tempDir, "*.miss"));
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void AppSettings_FullRoundTripPreservesAllExtendedFields()
+    {
+        var original = new AppSettings
+        {
+            ActiveStyleId = "retro-vinyl",
+            FontSizePx = 34f,
+            BackdropOpacity = 0.52f,
+            MaxFps = 30,
+            GlobalOffsetMs = -250,
+            UseAlbumPalette = false,
+            HideInFullscreen = false,
+            EnableNetEaseFallback = true,
+            PreferredPlayer = "Apple Music",
+            FontFamily = "Cascadia Mono",
+            UseVisualBackdrop = true,
+            VinylAnimationMode = "Flip3D",
+            MessagesShowNotificationCard = false,
+            ShowTransportHud = false,
+            OverrideLyricColors = true,
+            CustomPrimaryTextArgb = 0xFF112233,
+            CustomActiveWordArgb = 0xFFFFAA00,
+            CustomSecondaryTextArgb = 0xFF445566,
+            BezelEnabled = true,
+            BezelAnimationMode = "MusicSync",
+            BezelThickness = 24f,
+            BezelGlow = 0.85f,
+            BezelNotchCompensation = true,
+            BezelOverrideColor = true,
+            BezelPrimaryArgb = 0xFFAA00FF,
+            BezelSecondaryArgb = 0xFF00FFAA,
+            BezelMonitorIndex = 1
+        };
+
+        string json = JsonSerializer.Serialize(original, AppJsonContext.Default.AppSettings);
+        var restored = JsonSerializer.Deserialize(json, AppJsonContext.Default.AppSettings);
+        Assert.NotNull(restored);
+        Assert.Equal(original.FontFamily, restored!.FontFamily);
+        Assert.Equal(original.UseVisualBackdrop, restored.UseVisualBackdrop);
+        Assert.Equal(original.VinylAnimationMode, restored.VinylAnimationMode);
+        Assert.Equal(original.MessagesShowNotificationCard, restored.MessagesShowNotificationCard);
+        Assert.Equal(original.ShowTransportHud, restored.ShowTransportHud);
+        Assert.Equal(original.OverrideLyricColors, restored.OverrideLyricColors);
+        Assert.Equal(original.CustomPrimaryTextArgb, restored.CustomPrimaryTextArgb);
+        Assert.Equal(original.CustomActiveWordArgb, restored.CustomActiveWordArgb);
+        Assert.Equal(original.CustomSecondaryTextArgb, restored.CustomSecondaryTextArgb);
+        Assert.Equal(original.BezelEnabled, restored.BezelEnabled);
+        Assert.Equal(original.BezelAnimationMode, restored.BezelAnimationMode);
+        Assert.Equal(original.BezelThickness, restored.BezelThickness);
+        Assert.Equal(original.BezelGlow, restored.BezelGlow);
+        Assert.Equal(original.BezelNotchCompensation, restored.BezelNotchCompensation);
+        Assert.Equal(original.BezelOverrideColor, restored.BezelOverrideColor);
+        Assert.Equal(original.BezelPrimaryArgb, restored.BezelPrimaryArgb);
+        Assert.Equal(original.BezelSecondaryArgb, restored.BezelSecondaryArgb);
+        Assert.Equal(original.BezelMonitorIndex, restored.BezelMonitorIndex);
+    }
+
+    [Fact]
+    public async Task LyricsService_PersistsPerTrackOffsetInMetaJson()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ls_off_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svc = new LyricsService(tempDir, new HttpClient(new StubHttpHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("""{"syncedLyrics":"[00:01.00]hello"}""", Encoding.UTF8, "application/json")
+            })));
+            var track = new TrackInfo("AppleMusic", "Song", "Artist", "", 200_000, null);
+            await svc.GetLyricsAsync(track, false, false);
+            await svc.SaveTrackOffsetAsync(track, -350);
+
+            var reloaded = await svc.GetLyricsAsync(track, false, false);
+            Assert.NotNull(reloaded);
+            Assert.Equal(-350, reloaded!.TrackOffsetMs);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
+    }
+
+    [Fact]
+    public void AppSettings_DeserializesLegacyJsonWithSafeDefaults()
+    {
+        const string legacyJson = """
+        {
+          "activeStyleId": "constellation",
+          "fontSizePx": 30,
+          "backdropOpacity": 0.4,
+          "preferredPlayer": "Spotify"
+        }
+        """;
+
+        var parsed = JsonSerializer.Deserialize(legacyJson, AppJsonContext.Default.AppSettings);
+        Assert.NotNull(parsed);
+        Assert.Equal("constellation", parsed!.ActiveStyleId);
+        Assert.Equal("Segoe UI Variable Display", parsed.FontFamily);
+        Assert.False(parsed.BezelEnabled);
+        Assert.Equal("Default", parsed.BezelAnimationMode);
+        Assert.True(parsed.ShowTransportHud);
+        Assert.False(parsed.OverrideLyricColors);
+        Assert.Equal(-1, parsed.BezelMonitorIndex);
+    }
+
+    [Fact]
+    public void TrackInfo_FromMediaProperties_NormalizesAppleMusicArtistAlbumQuirks()
+    {
+        // Apple Music Windows packing "Artist — Album" with empty AlbumTitle
+        var packed = TrackInfo.FromMediaProperties(
+            "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+            "Blinding Lights",
+            "The Weeknd — After Hours",
+            "",
+            200_000,
+            null);
+        Assert.Equal("The Weeknd", packed.Artist);
+        Assert.Equal("After Hours", packed.Album);
+        Assert.Equal("the weeknd|blinding lights", packed.NormalizedKey);
+
+        // Apple Music Windows duplicating AlbumTitle in Artist suffix
+        var duped = TrackInfo.FromMediaProperties(
+            "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+            "One Dance",
+            "Drake - Views",
+            "Views",
+            174_000,
+            null);
+        Assert.Equal("Drake", duped.Artist);
+        Assert.Equal("Views", duped.Album);
+
+        // Hyphenated artist names without album suffix stay intact
+        var hyphenArtist = TrackInfo.FromMediaProperties(
+            "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+            "Take On Me",
+            "a-ha",
+            "Hunting High and Low",
+            225_000,
+            null);
+        Assert.Equal("a-ha", hyphenArtist.Artist);
+    }
+
+    [Fact]
+    public async Task LyricsService_HandlesSoundtrackFromTagsAndAmpersandMultiArtists()
+    {
+        string tempDir = Path.Combine(Path.GetTempPath(), "ls_apple_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var handler = new StubHttpHandler(req =>
+            {
+                string url = req.RequestUri!.OriginalString;
+                if (url.Contains("/api/get")) return new HttpResponseMessage(HttpStatusCode.NotFound);
+                // Verify search query stripped (From "Saiyaara") and used primary artist
+                if (url.Contains("track_name=Tum%20Ho%20Toh") && url.Contains("artist_name=Vishal%20Mishra"))
+                {
+                    string json = """
+                    [
+                      {"trackName":"Tum Ho Toh","artistName":"Vishal Mishra, Hansika Pareek, Raj Shekhar","duration":318,"syncedLyrics":"[00:10.00]Tum ho toh"}
+                    ]
+                    """;
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+                }
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("[]", Encoding.UTF8, "application/json") };
+            });
+
+            var svc = new LyricsService(tempDir, new HttpClient(handler));
+            var track = TrackInfo.FromMediaProperties(
+                "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App",
+                "Tum Ho Toh (From \"Saiyaara\")",
+                "Vishal Mishra, Hansika Pareek & Raj Shekhar",
+                "",
+                318_000,
+                null);
+
+            var doc = await svc.GetLyricsAsync(track, false, false);
+            Assert.NotNull(doc);
+            Assert.True(doc!.IsSynced);
+            Assert.Equal("Tum ho toh", doc.Lines[0].Text);
         }
         finally
         {

@@ -21,7 +21,11 @@ public partial class App : Application
     private AppSettings _settings = new();
     private OverlayWindow? _overlay;
     private SettingsWindow? _settingsWindow;
+#if WINDOWS
     private MediaSessionService? _media;
+#else
+    private MacMediaSessionService? _media;
+#endif
     private TrayIcon? _tray;
     private NativeMenuItem? _trackMenuItem;
     private readonly Dictionary<string, NativeMenuItem> _styleMenuItems = new(StringComparer.OrdinalIgnoreCase);
@@ -40,8 +44,25 @@ public partial class App : Application
 
     private TrackInfo _currentTrack = TrackInfo.Empty;
     private double _fetchedDurationMs;
+    private bool _fetchedWithZeroDuration;
+    private int _trackOffsetMs;
+    private TimingQuality _timingQuality = TimingQuality.EstimatedWordTiming;
+    private LyricsSourceKind _lyricSourceKind = LyricsSourceKind.None;
+    private double _lastMediaPosMs;
+    private DateTimeOffset _lastMediaUpdatedUtc;
+    private double _lastMediaRate = 1.0;
+    private long _lastClockUpdatedTicks;
+    public bool DiagnosticsEnabled { get; set; }
+    public SyncDiagnosticSnapshot LastSyncDiagnostics { get; private set; }
     private uint _accentArgb = StyleTheme.StudioDefault.AccentArgb;
     private uint _backdropArgb = StyleTheme.StudioDefault.BackdropArgb;
+    private AdaptivePalette _adaptivePalette = new(
+        StyleTheme.StudioDefault.AccentArgb,
+        StyleTheme.StudioDefault.SecondaryArgb,
+        StyleTheme.StudioDefault.BackdropArgb,
+        StyleTheme.StudioDefault.TextPrimaryArgb,
+        StyleTheme.StudioDefault.TextMutedArgb,
+        IsLightArtwork: false);
     private bool _isInstrumental;
     private LyricsLoadState _loadState = LyricsLoadState.Idle;
     private string _sourceStatus = "Sample Preview";
@@ -101,14 +122,25 @@ public partial class App : Application
             _overlay.Closed += (_, _) => { if (!_shuttingDown) _desktop?.Shutdown(); };
             _overlay.OffsetNudged += delta =>
             {
-                _settings.GlobalOffsetMs += delta;
-                SettingsStore.Save(_settings);
+                if (!_currentTrack.IsEmpty)
+                {
+                    _trackOffsetMs += delta;
+                    _ = _lyricsService.SaveTrackOffsetAsync(_currentTrack, _trackOffsetMs);
+                }
+                else
+                {
+                    _settings.GlobalOffsetMs += delta;
+                    SettingsStore.Save(_settings);
+                }
                 _overlay.UpdateOffsetText();
                 _settingsWindow?.SyncOffsetReadout();
                 TickRender();
             };
             _overlay.OffsetResetRequested += () =>
             {
+                _trackOffsetMs = 0;
+                if (!_currentTrack.IsEmpty)
+                    _ = _lyricsService.SaveTrackOffsetAsync(_currentTrack, 0);
                 _settings.GlobalOffsetMs = 0;
                 SettingsStore.Save(_settings);
                 _overlay.UpdateOffsetText();
@@ -137,10 +169,20 @@ public partial class App : Application
             if (_settings.HideInFullscreen && _settings.OverlayVisible)
                 _fullscreenTimer.Start();
 
+#if WINDOWS
             _media = new MediaSessionService();
+#else
+            _media = new MacMediaSessionService();
+#endif
             _media.SetPreferredPlayer(_settings.PreferredPlayer);
             _media.TrackChanged += OnTrackChanged;
             _media.PlaybackUpdated += OnPlaybackUpdated;
+            _media.CapabilitiesChanged += caps => Dispatcher.UIThread.Post(() => _overlay?.UpdateTransportState(_clock.IsPlaying, caps));
+            _overlay.PlayPauseRequested += () => _ = _media?.TryTogglePlayPauseAsync();
+            _overlay.PreviousTrackRequested += () => _ = _media?.TrySkipPreviousAsync();
+            _overlay.NextTrackRequested += () => _ = _media?.TrySkipNextAsync();
+            _overlay.SeekRelativeRequested += deltaMs => _ = _media?.TrySeekRelativeAsync(deltaMs);
+            _overlay.UpdateTransportState(false, PlaybackCapabilities.None);
             _ = _media.StartAsync();
 
             _overlay.Screens.Changed += (_, _) => _overlay.ClampToVisibleScreen();
@@ -302,9 +344,18 @@ public partial class App : Application
                 else
                     _clock.ResetForNewTrack();
                 _fetchedDurationMs = track.DurationMs;
+                _fetchedWithZeroDuration = track.DurationMs <= 1000;
+                _trackOffsetMs = 0;
                 _isInstrumental = false;
                 _accentArgb = StyleTheme.StudioDefault.AccentArgb;
                 _backdropArgb = StyleTheme.StudioDefault.BackdropArgb;
+                _adaptivePalette = new AdaptivePalette(
+                    StyleTheme.StudioDefault.AccentArgb,
+                    StyleTheme.StudioDefault.SecondaryArgb,
+                    StyleTheme.StudioDefault.BackdropArgb,
+                    StyleTheme.StudioDefault.TextPrimaryArgb,
+                    StyleTheme.StudioDefault.TextMutedArgb,
+                    IsLightArtwork: false);
                 _activeLines = track.IsEmpty ? SampleLyrics.PreviewLines : [];
                 _loadState = track.IsEmpty ? LyricsLoadState.Idle : LyricsLoadState.Searching;
                 _sourceStatus = track.IsEmpty ? "Sample Preview" : $"{label} — Searching...";
@@ -322,13 +373,14 @@ public partial class App : Application
 
     private async Task ExtractPaletteAsync(string trackKey, byte[] thumbBytes)
     {
-        var palette = await Task.Run(() => AlbumPalette.ExtractThemePalette(
+        var palette = await Task.Run(() => AlbumPalette.ExtractAdaptivePalette(
             thumbBytes,
             StyleTheme.StudioDefault.AccentArgb,
             StyleTheme.StudioDefault.BackdropArgb));
         Dispatcher.UIThread.Post(() =>
         {
             if (_shuttingDown || trackKey != _currentTrack.NormalizedKey) return;
+            _adaptivePalette = palette;
             _accentArgb = palette.AccentArgb;
             _backdropArgb = palette.BackdropArgb;
             _settingsWindow?.UpdateActiveSource(_sourceStatus, _activeLines, _accentArgb, _isInstrumental, _loadState, _currentTrack.Title, _backdropArgb);
@@ -371,6 +423,9 @@ public partial class App : Application
 
                 _isInstrumental = doc?.IsInstrumental ?? (outcomeState == LyricsLoadState.Instrumental);
                 _loadState = outcomeState;
+                _trackOffsetMs = doc?.TrackOffsetMs ?? 0;
+                _timingQuality = doc?.TimingQuality ?? TimingQuality.LineOnlyTiming;
+                _lyricSourceKind = doc?.Source ?? LyricsSourceKind.None;
                 _activeLines = doc?.Lines ?? [];
                 _sourceStatus = doc != null
                     ? $"{track.Artist} — {track.Title} [{doc.Source}]"
@@ -395,16 +450,28 @@ public partial class App : Application
         Dispatcher.UIThread.Post(() =>
         {
             if (_shuttingDown) return;
+            _lastMediaPosMs = posMs;
+            _lastMediaUpdatedUtc = updated;
+            _lastMediaRate = playbackRate;
+            _lastClockUpdatedTicks = Stopwatch.GetTimestamp();
             _clock.UpdateFromMedia(isPlaying, posMs, durMs, updated, playbackRate);
 
-            // Re-fetch once with exact duration only if lyrics are not yet resolved or missed with durMs == 0
-            if (!_currentTrack.IsEmpty && _fetchedDurationMs <= 0 && durMs > 1000)
+            // Re-fetch once with exact duration if lyrics missed or were fetched before EndTime was populated
+            if (!_currentTrack.IsEmpty && _fetchedDurationMs <= 1000 && durMs > 1000)
             {
-                bool shouldRefetch = FetchCoordinator.ShouldRefetchForLateDuration(_fetchedDurationMs, durMs, _loadState);
-                _fetchedDurationMs = durMs;
                 _currentTrack = _currentTrack with { DurationMs = durMs };
+                bool shouldRefetch = FetchCoordinator.ShouldRefetchForLateDuration(_fetchedDurationMs, durMs, _loadState)
+                    || (_fetchedWithZeroDuration && _loadState != LyricsLoadState.Searching);
                 if (shouldRefetch)
+                {
+                    _fetchedDurationMs = durMs;
+                    _fetchedWithZeroDuration = false;
                     _ = FetchLyricsForCurrentTrackAsync(bypassCache: false);
+                }
+                else if (_loadState is LyricsLoadState.Ready or LyricsLoadState.Instrumental)
+                {
+                    _fetchedDurationMs = durMs;
+                }
             }
 
             if (isPlaying && _settings.OverlayVisible && !_fullscreenPaused)
@@ -416,6 +483,7 @@ public partial class App : Application
                 StopRenderLoop();
             }
 
+            _overlay?.UpdateTransportState(isPlaying, _media?.CurrentCapabilities ?? PlaybackCapabilities.None);
             TickRender();
         });
     }
@@ -453,25 +521,94 @@ public partial class App : Application
     {
         if (_shuttingDown || _overlay == null || !_overlay.IsVisible || _fullscreenPaused) return;
 
-        double pos = _clock.GetPositionMs(_settings.GlobalOffsetMs);
+        double pos = _clock.GetPositionMs(_settings.GlobalOffsetMs + _trackOffsetMs);
         var frame = SampleLyrics.EvaluateAt(pos, _clock.IsPlaying, _activeLines) with
         {
             TrackTitle = _currentTrack.Title,
             Artist = _currentTrack.Artist,
             DurationMs = _clock.DurationMs > 0 ? _clock.DurationMs : 10200,
             IsInstrumental = _isInstrumental,
-            LoadState = _currentTrack.IsEmpty ? LyricsLoadState.Idle : (_activeLines.Count > 0 ? LyricsLoadState.Ready : _loadState)
+            LoadState = _currentTrack.IsEmpty ? LyricsLoadState.Idle : (_activeLines.Count > 0 ? LyricsLoadState.Ready : _loadState),
+            ThumbnailBytes = _currentTrack.ThumbnailBytes,
+            TrackKey = _currentTrack.NormalizedKey,
+            TimingQuality = _timingQuality
         };
+
+        if (DiagnosticsEnabled)
+        {
+            long calcTicks = Stopwatch.GetTimestamp();
+            double frameIntervalMs = _lastRenderTicks > 0 ? (calcTicks - _lastRenderTicks) * 1000.0 / Stopwatch.Frequency : 0;
+            LastSyncDiagnostics = new SyncDiagnosticSnapshot(
+                Track: $"{_currentTrack.Artist} — {_currentTrack.Title}",
+                MediaSource: _currentTrack.SourceAppId,
+                PlaybackPositionMs: _lastMediaPosMs,
+                LastTimelineUpdateUtc: _lastMediaUpdatedUtc,
+                PlaybackRate: _lastMediaRate,
+                ClockExtrapolatedMs: pos,
+                GlobalOffsetMs: _settings.GlobalOffsetMs,
+                TrackOffsetMs: _trackOffsetMs,
+                EffectiveOffsetMs: _settings.GlobalOffsetMs + _trackOffsetMs,
+                ActiveLineIndex: frame.ActiveLineIndex,
+                ActiveWordIndex: frame.ActiveWordIndex,
+                ActiveWordProgress: frame.ActiveWordProgress,
+                TimingQuality: _timingQuality,
+                LyricSource: _lyricSourceKind,
+                RendererId: _settings.ActiveStyleId,
+                RenderFrameIntervalMs: frameIntervalMs,
+                ClockUpdatedTicks: _lastClockUpdatedTicks,
+                FrameCalculatedTicks: calcTicks,
+                RendererInvokedTicks: calcTicks);
+        }
 
         var renderer = RendererRegistry.GetById(_settings.ActiveStyleId);
         float fsScale = (_isAppFullscreen || _isAppMaximized) ? (float)Math.Clamp(_overlay.Height / 340.0, 1.25, 2.35) : 1.0f;
+
+        var basePalette = _settings.UseAlbumPalette
+            ? _adaptivePalette
+            : new AdaptivePalette(
+                StyleTheme.StudioDefault.AccentArgb,
+                StyleTheme.StudioDefault.SecondaryArgb,
+                StyleTheme.StudioDefault.BackdropArgb,
+                StyleTheme.StudioDefault.TextPrimaryArgb,
+                StyleTheme.StudioDefault.TextMutedArgb,
+                IsLightArtwork: false);
+
+        var (accentArgb, textPrimaryArgb, textMutedArgb) = AlbumPalette.ApplyColorOverrides(
+            basePalette,
+            _settings.OverrideLyricColors,
+            _settings.CustomActiveWordArgb,
+            _settings.CustomPrimaryTextArgb,
+            _settings.CustomSecondaryTextArgb);
+
+        var bezelAnim = Enum.TryParse<BezelAnimationMode>(_settings.BezelAnimationMode, true, out var ba)
+            ? ba
+            : BezelAnimationMode.Default;
+        var vinylMode = Enum.TryParse<VinylAnimationMode>(_settings.VinylAnimationMode, true, out var vm)
+            ? vm
+            : VinylAnimationMode.Spin;
+
         var theme = StyleTheme.StudioDefault with
         {
-            AccentArgb = _settings.UseAlbumPalette ? _accentArgb : StyleTheme.StudioDefault.AccentArgb,
-            BackdropArgb = _settings.UseAlbumPalette ? _backdropArgb : StyleTheme.StudioDefault.BackdropArgb,
+            AccentArgb = accentArgb,
+            SecondaryArgb = basePalette.SecondaryArgb,
+            TextPrimaryArgb = textPrimaryArgb,
+            TextMutedArgb = textMutedArgb,
+            BackdropArgb = basePalette.BackdropArgb,
             FontScale = (_settings.FontSizePx / 28f) * fsScale,
             BackdropOpacity = _settings.BackdropOpacity,
-            IsFullScreen = _isAppFullscreen
+            IsFullScreen = _isAppFullscreen,
+            IsLightBackdrop = _settings.UseAlbumPalette && basePalette.IsLightArtwork && !_settings.OverrideLyricColors,
+            UseVisualBackdrop = _settings.UseVisualBackdrop,
+            FontFamily = _settings.FontFamily,
+            VinylMode = vinylMode,
+            MessagesShowNotificationCard = _settings.MessagesShowNotificationCard,
+            BezelEnabled = _settings.BezelEnabled,
+            BezelAnimation = bezelAnim,
+            BezelThickness = _settings.BezelThickness,
+            BezelGlow = _settings.BezelGlow,
+            BezelNotchCompensation = _settings.BezelNotchCompensation,
+            BezelPrimaryArgb = _settings.BezelOverrideColor ? _settings.BezelPrimaryArgb : 0u,
+            BezelSecondaryArgb = _settings.BezelOverrideColor ? _settings.BezelSecondaryArgb : 0u
         };
         _overlay.RenderFrame(renderer, in frame, in theme);
     }
@@ -494,6 +631,7 @@ public partial class App : Application
         foreach (var kv in _styleMenuItems)
             kv.Value.IsChecked = string.Equals(kv.Key, _settings.ActiveStyleId, StringComparison.OrdinalIgnoreCase);
         _overlay?.UpdateStyleSelection(_settings.ActiveStyleId);
+        _overlay?.UpdateTransportState(_clock.IsPlaying, _media?.CurrentCapabilities ?? PlaybackCapabilities.None);
         _settingsWindow?.SyncExternalSettings();
 
         TickRender();

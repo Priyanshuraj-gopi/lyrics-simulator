@@ -7,8 +7,8 @@ namespace LyricsSimulator.Core.Engine;
 /// </summary>
 public sealed class PlaybackClock
 {
-    private const double DeadbandMs = 12.0;
-    private const double SeekSnapThresholdMs = 300.0;
+    private const double DeadbandMs = 20.0;
+    private const double SeekSnapThresholdMs = 500.0;
     private const double SlewDurationMs = 200.0;
 
     private readonly Func<long> _timestampProvider;
@@ -19,6 +19,9 @@ public sealed class PlaybackClock
     private double _anchorPosMs;
     private long _anchorTicks;
     private double _durationMs;
+    private double _lastReportedPosMs = -1;
+    private DateTimeOffset _lastUpdatedUtc;
+    private int _quantizedStreak;
 
     private double _slewOffsetMs;
     private long _slewStartTicks;
@@ -40,6 +43,9 @@ public sealed class PlaybackClock
         _anchorPosMs = 0.0;
         _durationMs = 0.0;
         _slewOffsetMs = 0.0;
+        _lastReportedPosMs = -1;
+        _lastUpdatedUtc = default;
+        _quantizedStreak = 0;
         _anchorTicks = _timestampProvider();
     }
 
@@ -51,6 +57,9 @@ public sealed class PlaybackClock
         _isPlaying = false;
         _anchorPosMs = 0.0;
         _slewOffsetMs = 0.0;
+        _lastReportedPosMs = -1;
+        _lastUpdatedUtc = default;
+        _quantizedStreak = 0;
         _anchorTicks = _timestampProvider();
     }
 
@@ -59,15 +68,29 @@ public sealed class PlaybackClock
         long nowTicks = _timestampProvider();
         double currentPos = EvaluateRaw(nowTicks);
         double rate = Math.Clamp(playbackRate <= 0 ? 1.0 : playbackRate, 0.25, 4.0);
+        bool wasPlaying = _isPlaying;
 
-        double ageMs = lastUpdatedUtc > DateTimeOffset.UnixEpoch
+        // Detect 1-second quantized players (e.g. Apple Music on Windows)
+        if (reportedPosMs > 0 && Math.Abs(reportedPosMs % 1000.0) < 0.5)
+            _quantizedStreak = Math.Min(10, _quantizedStreak + 1);
+        else if (Math.Abs(reportedPosMs - _lastReportedPosMs) > 0.5)
+            _quantizedStreak = 0;
+
+        bool isQuantizedPlayer = _quantizedStreak >= 2;
+        bool staleResumeTimestamp = !wasPlaying && isPlaying &&
+            ((lastUpdatedUtc == _lastUpdatedUtc && _lastUpdatedUtc > DateTimeOffset.UnixEpoch) ||
+             (Math.Abs(reportedPosMs - _lastReportedPosMs) < 1.0 && _lastReportedPosMs >= 0));
+
+        double ageMs = (!staleResumeTimestamp && lastUpdatedUtc > DateTimeOffset.UnixEpoch)
             ? Math.Clamp((DateTimeOffset.UtcNow - lastUpdatedUtc).TotalMilliseconds, 0.0, 60_000.0)
             : 0.0;
+
+        _lastReportedPosMs = reportedPosMs;
+        _lastUpdatedUtc = lastUpdatedUtc;
 
         double targetPos = isPlaying ? reportedPosMs + ageMs * rate : reportedPosMs;
         if (durationMs > 0) targetPos = Math.Clamp(targetPos, 0.0, durationMs);
 
-        bool wasPlaying = _isPlaying;
         _isPlaying = isPlaying;
         _playbackRate = rate;
         _durationMs = durationMs;

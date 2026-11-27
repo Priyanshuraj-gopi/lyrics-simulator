@@ -126,10 +126,30 @@ public sealed class LrcAndClockTests
         Assert.True(clock.IsPlaying);
         Assert.Equal(350, clock.GetPositionMs(), precision: 1);
 
-        // Tight deadband (12ms) slews moderate 45ms drift back to exact sync
+        // Tight deadband (35ms) slews moderate 45ms drift back to exact sync
         clock.UpdateFromMedia(true, 395, 180_000, DateTimeOffset.MinValue);
         fakeTicks = 5250; // +250ms elapsed -> slew completed -> 395 + 250 = 645ms
         Assert.Equal(645, clock.GetPositionMs(), precision: 1);
+
+        // Quantized 1s player jitter (400ms drift < 1200ms snap threshold) slews smoothly instead of snapping
+        clock.UpdateFromMedia(true, 1045, 180_000, DateTimeOffset.MinValue);
+        Assert.InRange(clock.GetPositionMs(), 640, 650);
+
+        // Stale pause->play resume timestamp (e.g. Apple Music paused 3 mins ago) must NOT jump forward
+        var stalePauseTime = DateTimeOffset.UtcNow.AddMinutes(-3);
+        clock.UpdateFromMedia(false, 87_000, 180_000, stalePauseTime);
+        clock.UpdateFromMedia(true, 87_000, 180_000, stalePauseTime);
+        Assert.InRange(clock.GetPositionMs(), 86_990, 87_010);
+
+        // Consecutive 1s-quantized updates track reportedPos + ageMs cleanly with direct slew
+        clock.ResetForNewTrack();
+        clock.UpdateFromMedia(true, 10_000, 180_000, DateTimeOffset.MinValue);
+        fakeTicks += 1000;
+        clock.UpdateFromMedia(true, 11_000, 180_000, DateTimeOffset.MinValue);
+        fakeTicks += 600; // clock at 11_600
+        clock.UpdateFromMedia(true, 12_000, 180_000, DateTimeOffset.MinValue); // +400ms slew (< 500ms snap)
+        fakeTicks += 250; // Complete 200ms slew -> 12_000 + 250 = 12_250
+        Assert.Equal(12_250, clock.GetPositionMs(), precision: 1);
     }
 
     [Fact]
@@ -204,5 +224,27 @@ public sealed class LrcAndClockTests
         // Zero-second group merges distinct simultaneous bodies in deterministic input order
         Assert.StartsWith("line-03 / line-06", parsed[0].Text);
         Assert.StartsWith("line-01 / line-04", parsed[1].Text);
+    }
+
+    [Fact]
+    public void ParseLrc_HandlesTimestampsWithoutFractionsAndNegativeOffsetClamping()
+    {
+        const string lrc = """
+            [offset:-5000]
+            [00:02]clamped early
+            [01:05]no fraction
+            """;
+        var lines = LrcParser.ParseLrc(lrc);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal(0, lines[0].StartMs);
+        Assert.Equal(60_000, lines[1].StartMs);
+
+        Assert.Empty(LrcParser.ParseYrc("not valid yrc\n{json}\n[bad,data]text"));
+
+        // Multi-syllable words get proportionally longer spans than 1-syllable words, and breath gaps compress naturally
+        var words = LrcParser.SynthesizeWords("through beautiful", 0, 5000);
+        Assert.Equal(2, words.Count);
+        Assert.True((words[1].EndMs - words[1].StartMs) > (words[0].EndMs - words[0].StartMs));
+        Assert.True(words[^1].EndMs < 5000);
     }
 }

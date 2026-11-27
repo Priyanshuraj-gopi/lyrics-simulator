@@ -74,7 +74,10 @@ public static class SampleLyrics
             var words = list[lineIdx].Words;
             for (int w = 0; w < words.Count; w++)
             {
-                if (positionMs >= words[w].StartMs && positionMs <= words[w].EndMs)
+                bool inWord = w == words.Count - 1
+                    ? (positionMs >= words[w].StartMs && positionMs <= words[w].EndMs)
+                    : (positionMs >= words[w].StartMs && positionMs < words[w].EndMs);
+                if (inWord)
                 {
                     wordIdx = w;
                     double dur = Math.Max(1.0, words[w].EndMs - words[w].StartMs);

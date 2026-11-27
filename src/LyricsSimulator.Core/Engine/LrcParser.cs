@@ -282,16 +282,31 @@ public static partial class LrcParser
         string[] tokens = text.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (tokens.Length == 0) return [];
 
-        double span = Math.Clamp(lineEndMs - lineStartMs, 150.0, MaxLineActiveMs);
+        double rawGap = Math.Max(150.0, lineEndMs - lineStartMs);
+        double span = Math.Clamp(rawGap, 150.0, MaxLineActiveMs);
         double[] weights = new double[tokens.Length];
         double totalWeight = 0;
+        int totalSyllables = 0;
+        double totalPauseUnits = 0;
 
         for (int i = 0; i < tokens.Length; i++)
         {
             string t = tokens[i];
-            double pause = t.EndsWith(',') || t.EndsWith('.') || t.EndsWith('!') || t.EndsWith('?') ? 1.5 : 0.0;
-            weights[i] = Math.Max(1.0, t.Length) + pause;
+            int syl = CountSyllables(t);
+            double pause = t.EndsWith(',') || t.EndsWith(';') || t.EndsWith(':') ? 0.65
+                : (t.EndsWith('.') || t.EndsWith('!') || t.EndsWith('?') || t.EndsWith(')') ? 1.1 : 0.0);
+            weights[i] = syl + pause;
             totalWeight += weights[i];
+            totalSyllables += syl;
+            totalPauseUnits += pause;
+        }
+
+        // Compress trailing breath/instrumental gaps on normal lines so word highlights finish with the vocal
+        if (rawGap > 1800.0 && rawGap <= 12_000.0)
+        {
+            double naturalVocalMs = Math.Max(900.0, totalSyllables * 310.0 + totalPauseUnits * 220.0);
+            if (naturalVocalMs < span)
+                span = Math.Max(naturalVocalMs, span * 0.70);
         }
 
         var words = new List<WordSpan>(tokens.Length);
@@ -305,6 +320,25 @@ public static partial class LrcParser
         }
 
         return words;
+    }
+
+    private static int CountSyllables(string token)
+    {
+        int vowels = 0;
+        bool prevVowel = false;
+        int cjkCount = 0;
+        foreach (char ch in token)
+        {
+            if (ch >= 0x4E00 && ch <= 0x9FFF) { cjkCount++; continue; }
+            char c = char.ToLowerInvariant(ch);
+            bool isVowel = c is 'a' or 'e' or 'i' or 'o' or 'u' or 'y';
+            if (isVowel && !prevVowel) vowels++;
+            prevVowel = isVowel;
+        }
+        if (cjkCount > 0) return Math.Max(1, cjkCount + vowels);
+        if (token.Length > 2 && token.EndsWith("e", StringComparison.OrdinalIgnoreCase) && vowels > 1)
+            vowels--;
+        return Math.Max(1, vowels);
     }
 
     private static string JoinWords(IReadOnlyList<WordSpan> words)

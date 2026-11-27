@@ -12,7 +12,9 @@ public static class RendererRegistry
         new CodestyleRenderer(),
         new BranchesRenderer(),
         new ConstellationRenderer(),
-        new EmojiStreamRenderer()
+        new EmojiStreamRenderer(),
+        new RetroVinylRenderer(),
+        new KineticEchoRenderer()
     ];
 
     public static ILyricRenderer GetById(string? id)

@@ -50,7 +50,8 @@ public sealed class MessagesRenderer : ILyricRenderer
 
         float curY = Math.Max(14f, (size.Height - stackH) * 0.5f - (active + 1 < frame.Lines.Count ? 6f : 0f)) + slideY;
         var accent = new SKColor(scratch.SmoothAccentArgb);
-        var bd = new SKColor(scratch.SmoothBackdropArgb);
+        var imessageBlue = new SKColor(10, 132, 255);
+        var incomingCharcoal = theme.IsLightBackdrop ? new SKColor(229, 229, 234) : new SKColor(44, 44, 46);
 
         for (int s = 0; s < visibleCount; s++)
         {
@@ -58,45 +59,38 @@ public sealed class MessagesRenderer : ILyricRenderer
             var msgLine = frame.Lines[idx];
             bool isLive = idx == active;
             int age = active - idx;
-            float ageAlpha = (age switch { 0 => 0.45f + 0.55f * easedEnter, 1 => 0.72f, _ => 0.44f });
+            float ageAlpha = age switch { 0 => 0.45f + 0.55f * easedEnter, 1 => 0.78f, _ => 0.52f };
 
             scratch.DisplayFont.Size = fontSizes[s];
             float textW = Math.Min(maxTextW, scratch.MeasureTextWithFallback(msgLine.Text, scratch.DisplayFont));
             float boxW = textW + padX * 2f;
-            bool alignRight = idx % 2 == 1;
-            float boxX = alignRight ? size.Width - boxW - 22f : 22f;
+            bool outgoing = idx % 2 == 0;
+            float boxX = outgoing ? size.Width - boxW - 22f : 22f;
             var rect = new SKRect(boxX, curY, boxX + boxW, curY + boxH[s]);
 
-            byte fillAlpha = (byte)Math.Clamp((theme.BackdropOpacity * 170f + 95f) * ageAlpha, 75, 225);
-            scratch.FillPaint.Color = alignRight
-                ? new SKColor((byte)Math.Min(255, bd.Red + 16), (byte)Math.Min(255, bd.Green + 18), (byte)Math.Min(255, bd.Blue + 24), fillAlpha)
-                : new SKColor(bd.Red, bd.Green, bd.Blue, fillAlpha);
-            canvas.DrawRoundRect(rect, 12f, 12f, scratch.FillPaint);
+            byte fillAlpha = (byte)Math.Clamp((theme.BackdropOpacity * 70f + 175f) * ageAlpha, 120, 248);
+            var bubbleColor = outgoing ? imessageBlue : incomingCharcoal;
+            scratch.FillPaint.Color = new SKColor(bubbleColor.Red, bubbleColor.Green, bubbleColor.Blue, fillAlpha);
+            canvas.DrawRoundRect(rect, 15f, 15f, scratch.FillPaint);
 
-            scratch.StrokePaint.Color = isLive
-                ? FisheyeRenderer.WithAlpha(accent, 0.85f * ageAlpha)
-                : new SKColor(255, 255, 255, (byte)(36 * ageAlpha));
-            scratch.StrokePaint.StrokeWidth = isLive ? 1.2f : 0.8f;
-            canvas.DrawRoundRect(rect, 12f, 12f, scratch.StrokePaint);
-
-            if (isLive)
-            {
-                float stripeX = alignRight ? rect.Right - 4f : rect.Left + 2f;
-                scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(accent, ageAlpha);
-                canvas.DrawRoundRect(new SKRect(stripeX, rect.Top + 5f, stripeX + 2.5f, rect.Bottom - 5f), 1.25f, 1.25f, scratch.FillPaint);
-            }
+            scratch.StrokePaint.Color = new SKColor(255, 255, 255, (byte)((isLive ? 48 : 22) * ageAlpha));
+            scratch.StrokePaint.StrokeWidth = 0.85f;
+            canvas.DrawRoundRect(rect, 15f, 15f, scratch.StrokePaint);
 
             float textCenterX = boxX + boxW * 0.5f;
             float baselineY = curY + padY + fontSizes[s] * 0.82f;
             canvas.Save();
             canvas.ClipRect(rect);
+            var bubbleTextPrimary = (outgoing || !theme.IsLightBackdrop) ? SKColors.White : new SKColor(17, 19, 24);
+            var bubbleTextMuted = (outgoing || !theme.IsLightBackdrop) ? new SKColor(255, 255, 255, 138) : new SKColor(90, 96, 108, 175);
+
             if (isLive && msgLine.Words.Count > 0)
             {
-                FisheyeRenderer.DrawWordSweepLine(canvas, textCenterX, baselineY, maxTextW, msgLine, frame.ActiveWordIndex, frame.ActiveWordProgress, theme, scratch);
+                DrawMessageWordReveal(canvas, textCenterX, baselineY, maxTextW, msgLine, frame.ActiveWordIndex, frame.ActiveWordProgress, bubbleTextPrimary, bubbleTextMuted, scratch);
             }
             else
             {
-                scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(new SKColor(theme.TextPrimaryArgb), ageAlpha);
+                scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(bubbleTextPrimary, ageAlpha);
                 scratch.DrawTextWithFallback(canvas, msgLine.Text, textCenterX, baselineY, SKTextAlign.Center, scratch.DisplayFont, scratch.FillPaint);
             }
             canvas.Restore();
@@ -104,20 +98,67 @@ public sealed class MessagesRenderer : ILyricRenderer
             curY += boxH[s] + rowGap;
         }
 
-        // Live typing indicator dots under newest active bubble while next line loads
-        if (active + 1 < frame.Lines.Count)
+        // Dedicated '•••' typing-indicator bubble between line transitions (not flickering on every word)
+        bool betweenLines = active + 1 < frame.Lines.Count && (frame.ActiveWordIndex < 0 || (frame.ActiveWordIndex >= frame.Lines[active].Words.Count - 1 && frame.ActiveWordProgress > 0.72f));
+        if (betweenLines)
         {
-            float dotY = Math.Min(size.Height - 14f, curY + 4f);
-            float dotBaseX = (active % 2 == 0) ? 28f : size.Width - 52f;
-            float phase = scratch.SmoothTimeSec * 6f;
+            float dotY = Math.Min(size.Height - 16f, curY + 6f);
+            bool nextOutgoing = (active + 1) % 2 == 0;
+            float pillW = 46f;
+            float pillX = nextOutgoing ? size.Width - pillW - 22f : 22f;
+            var pillRect = new SKRect(pillX, dotY - 10f, pillX + pillW, dotY + 10f);
+            scratch.FillPaint.Color = nextOutgoing ? new SKColor(10, 132, 255, 195) : new SKColor(incomingCharcoal.Red, incomingCharcoal.Green, incomingCharcoal.Blue, 210);
+            canvas.DrawRoundRect(pillRect, 10f, 10f, scratch.FillPaint);
+
+            float phase = scratch.SmoothTimeSec * 5.2f;
             for (int d = 0; d < 3; d++)
             {
-                float a = 0.25f + 0.60f * Math.Max(0f, MathF.Sin(phase - d * 0.9f));
-                scratch.FillPaint.Color = FisheyeRenderer.WithAlpha(accent, a);
-                canvas.DrawCircle(dotBaseX + d * 9f, dotY, 2.2f, scratch.FillPaint);
+                float a = 0.35f + 0.65f * Math.Max(0f, MathF.Sin(phase - d * 0.9f));
+                scratch.FillPaint.Color = FisheyeRenderer.WithAlpha((nextOutgoing || !theme.IsLightBackdrop) ? SKColors.White : new SKColor(60, 64, 72), a);
+                canvas.DrawCircle(pillX + 13f + d * 10f, dotY, 2.5f, scratch.FillPaint);
             }
         }
 
         canvas.Restore();
+    }
+
+    private static void DrawMessageWordReveal(
+        SKCanvas canvas,
+        float centerX,
+        float baselineY,
+        float maxWidth,
+        LyricLine line,
+        int activeWordIdx,
+        float activeProgress,
+        SKColor brightColor,
+        SKColor mutedColor,
+        RenderScratch scratch)
+    {
+        float baseSize = scratch.DisplayFont.Size;
+        float fittedSize = FisheyeRenderer.FitFontSize(line.Text, baseSize, maxWidth, scratch.DisplayFont, scratch);
+        scratch.DisplayFont.Size = fittedSize;
+
+        float totalW = 0f;
+        Span<float> wordWidths = line.Words.Count <= 64 ? stackalloc float[line.Words.Count] : new float[line.Words.Count];
+        float spaceW = scratch.MeasureTextWithFallback(" ", scratch.DisplayFont);
+        for (int i = 0; i < line.Words.Count; i++)
+        {
+            wordWidths[i] = scratch.MeasureTextWithFallback(line.Words[i].Text, scratch.DisplayFont);
+            totalW += wordWidths[i] + (i < line.Words.Count - 1 && line.Words[i].TrailingSpace ? spaceW : 0f);
+        }
+
+        float cursorX = centerX - totalW * 0.5f;
+        for (int i = 0; i < line.Words.Count; i++)
+        {
+            float reveal = i < activeWordIdx ? 1f : (i == activeWordIdx ? FisheyeRenderer.EaseOutCubic(activeProgress) : 0f);
+            byte r = (byte)(mutedColor.Red + (brightColor.Red - mutedColor.Red) * reveal);
+            byte g = (byte)(mutedColor.Green + (brightColor.Green - mutedColor.Green) * reveal);
+            byte b = (byte)(mutedColor.Blue + (brightColor.Blue - mutedColor.Blue) * reveal);
+            byte a = (byte)(mutedColor.Alpha + (brightColor.Alpha - mutedColor.Alpha) * reveal);
+
+            scratch.FillPaint.Color = new SKColor(r, g, b, a);
+            scratch.DrawTextWithFallback(canvas, line.Words[i].Text, cursorX, baselineY, SKTextAlign.Left, scratch.DisplayFont, scratch.FillPaint);
+            cursorX += wordWidths[i] + (i < line.Words.Count - 1 && line.Words[i].TrailingSpace ? spaceW : 0f);
+        }
     }
 }

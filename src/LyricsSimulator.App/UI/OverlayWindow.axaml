@@ -55,14 +55,19 @@
                   Spacing="6"
                   VerticalAlignment="Center"
                   HorizontalAlignment="Right">
+        <StackPanel.Transitions>
+          <Transitions>
+            <DoubleTransition Property="Opacity" Duration="0:0:0.18" />
+          </Transitions>
+        </StackPanel.Transitions>
         <ComboBox x:Name="OverlayStyleCombo"
                   Padding="9,3"
                   MinHeight="26"
                   FontSize="11"
                   FontWeight="SemiBold"
-                  Foreground="#F3F4F6"
-                  Background="#5E141822"
-                  BorderBrush="#45FFFFFF"
+                  Foreground="#F4F1EA"
+                  Background="#CC07090F"
+                  BorderBrush="#26FFFFFF"
                   BorderThickness="1"
                   CornerRadius="10"
                   DropDownClosed="OnOverlayStyleDropDownClosed"
@@ -94,44 +99,95 @@
             <MenuFlyout Placement="BottomEdgeAlignedRight"
                         Opened="OnMenuFlyoutOpened"
                         Closed="OnMenuFlyoutClosed">
-              <!-- Category 1: Playback & Sync -->
-              <MenuItem Header="PLAYBACK &amp; SYNC" IsEnabled="False" FontWeight="SemiBold" />
-              <MenuItem Header="Sync -50 ms (Earlier)" Click="OnNudgeEarlier" />
-              <MenuItem Header="Sync +50 ms (Later)" Click="OnNudgeLater" />
-              <MenuItem x:Name="MenuSyncResetItem" Header="Reset Sync (+0 ms)" Click="OnMenuResetSync" />
-              <MenuItem Header="Reload Current Lyrics" Click="OnReloadLyrics" />
-              <Separator />
-
-              <!-- Category 2: Appearance -->
-              <MenuItem Header="APPEARANCE" IsEnabled="False" FontWeight="SemiBold" />
-              <MenuItem x:Name="MenuBackdropRoot" Header="Backdrop Opacity">
-                <MenuItem Header="Clear (0%)" Tag="0.00" Click="OnMenuSelectBackdrop" />
-                <MenuItem Header="Subtle (28%)" Tag="0.28" Click="OnMenuSelectBackdrop" />
-                <MenuItem Header="Frosted (55%)" Tag="0.55" Click="OnMenuSelectBackdrop" />
-                <MenuItem Header="Deep (80%)" Tag="0.80" Click="OnMenuSelectBackdrop" />
+              <MenuItem Header="Playback &amp; Sync">
+                <MenuItem x:Name="MenuPlayerRoot" Header="Preferred Player">
+                  <MenuItem Header="Auto (Active Player)" Tag="Auto" Click="OnMenuSelectPlayer" />
+                  <MenuItem Header="Apple Music" Tag="Apple Music" Click="OnMenuSelectPlayer" />
+                  <MenuItem Header="Spotify" Tag="Spotify" Click="OnMenuSelectPlayer" />
+                </MenuItem>
+                <Separator />
+                <MenuItem Header="Lyrics 1s Earlier (-1000 ms)" Click="OnNudgeEarlier1s" />
+                <MenuItem Header="Lyrics 50ms Earlier (-50 ms)" Click="OnNudgeEarlier" />
+                <MenuItem Header="Lyrics 50ms Later (+50 ms)" Click="OnNudgeLater" />
+                <MenuItem Header="Lyrics 1s Later (+1000 ms)" Click="OnNudgeLater1s" />
+                <MenuItem x:Name="MenuSyncResetItem" Header="Reset Sync (+0 ms)" Click="OnMenuResetSync" />
+                <Separator />
+                <MenuItem Header="Reload Current Lyrics" Click="OnReloadLyrics" />
+                <MenuItem x:Name="MenuNetEaseItem" Header="NetEase .yrc Fallback" Click="OnMenuToggleNetEase" />
               </MenuItem>
-              <MenuItem x:Name="MenuFontRoot" Header="Font Size">
-                <MenuItem Header="Compact (0.85x)" Tag="0.85" Click="OnMenuSelectFontScale" />
-                <MenuItem Header="Default (1.00x)" Tag="1.00" Click="OnMenuSelectFontScale" />
-                <MenuItem Header="Large (1.25x)" Tag="1.25" Click="OnMenuSelectFontScale" />
-                <MenuItem Header="Hero (1.50x)" Tag="1.50" Click="OnMenuSelectFontScale" />
+
+              <MenuItem Header="Style &amp; Typography">
+                <MenuItem x:Name="MenuBackdropRoot" Header="Backdrop Opacity">
+                  <MenuItem Header="Clear (0%)" Tag="0.00" Click="OnMenuSelectBackdrop" />
+                  <MenuItem Header="Subtle (28%)" Tag="0.28" Click="OnMenuSelectBackdrop" />
+                  <MenuItem Header="Frosted (55%)" Tag="0.55" Click="OnMenuSelectBackdrop" />
+                  <MenuItem Header="Deep (80%)" Tag="0.80" Click="OnMenuSelectBackdrop" />
+                </MenuItem>
+                <MenuItem x:Name="MenuFontRoot" Header="Font Size">
+                  <MenuItem Header="Compact (0.85x)" Tag="0.85" Click="OnMenuSelectFontScale" />
+                  <MenuItem Header="Default (1.00x)" Tag="1.00" Click="OnMenuSelectFontScale" />
+                  <MenuItem Header="Large (1.25x)" Tag="1.25" Click="OnMenuSelectFontScale" />
+                  <MenuItem Header="Hero (1.50x)" Tag="1.50" Click="OnMenuSelectFontScale" />
+                </MenuItem>
+                <MenuItem x:Name="MenuFontFamilyRoot" Header="Font Family">
+                  <MenuItem Header="Segoe UI Variable Display" Tag="Segoe UI Variable Display" Click="OnMenuSelectFontFamily" />
+                  <MenuItem Header="Segoe UI" Tag="Segoe UI" Click="OnMenuSelectFontFamily" />
+                  <MenuItem Header="Cascadia Mono" Tag="Cascadia Mono" Click="OnMenuSelectFontFamily" />
+                  <MenuItem Header="Consolas" Tag="Consolas" Click="OnMenuSelectFontFamily" />
+                  <MenuItem Header="Georgia" Tag="Georgia" Click="OnMenuSelectFontFamily" />
+                  <MenuItem Header="Bahnschrift" Tag="Bahnschrift" Click="OnMenuSelectFontFamily" />
+                </MenuItem>
+                <MenuItem x:Name="MenuVinylModeRoot" Header="Vinyl Motion">
+                  <MenuItem Header="Spin" Tag="Spin" Click="OnMenuSelectVinylMode" />
+                  <MenuItem Header="3D Flip" Tag="Flip3D" Click="OnMenuSelectVinylMode" />
+                  <MenuItem Header="3D Rotate" Tag="Rotate3D" Click="OnMenuSelectVinylMode" />
+                </MenuItem>
               </MenuItem>
-              <MenuItem x:Name="MenuAlbumThemeItem" Header="Album Art Theme" Click="OnMenuToggleAlbumTheme" />
-              <MenuItem x:Name="MenuFsPauseItem" Header="Pause in Fullscreen Apps" Click="OnMenuToggleFullscreenPause" />
-              <MenuItem x:Name="MenuNetEaseItem" Header="NetEase .yrc Fallback" Click="OnMenuToggleNetEase" />
-              <Separator />
 
-              <!-- Category 3: Window & Screen -->
-              <MenuItem Header="WINDOW &amp; SCREEN" IsEnabled="False" FontWeight="SemiBold" />
-              <MenuItem x:Name="MenuDragModeItem" Header="Lock / Unlock Drag (Ctrl+Alt+L)" Click="OnLockClicked" />
-              <MenuItem x:Name="MenuFullscreenItem" Header="Full Screen (F11 / Esc)" Click="OnToggleFullscreen" />
-              <MenuItem x:Name="MenuMaximizeItem" Header="Fit to Screen / Restore" Click="OnToggleMaximize" />
-              <MenuItem Header="Center on Primary Screen" Click="OnRecenter" />
-              <MenuItem Header="Minimize to Taskbar (Ctrl+Alt+H)" Click="OnHideClicked" />
-              <Separator />
+              <MenuItem Header="Colors &amp; Backdrop">
+                <MenuItem x:Name="MenuAlbumThemeItem" Header="Album Art Theme" Click="OnMenuToggleAlbumTheme" />
+                <MenuItem x:Name="MenuVisualBackdropItem" Header="Visual Backdrop (Album Blur)" Click="OnMenuToggleVisualBackdrop" />
+                <MenuItem x:Name="MenuColorPresetRoot" Header="Color Overrides">
+                  <MenuItem Header="Auto (Adaptive Album)" Tag="Auto" Click="OnMenuSelectColorPreset" />
+                  <MenuItem Header="Pure White + Gold" Tag="WhiteGold" Click="OnMenuSelectColorPreset" />
+                  <MenuItem Header="Ice + Cyan" Tag="IceCyan" Click="OnMenuSelectColorPreset" />
+                  <MenuItem Header="Charcoal (Light Art)" Tag="Charcoal" Click="OnMenuSelectColorPreset" />
+                </MenuItem>
+              </MenuItem>
 
-              <!-- Category 4: System -->
-              <MenuItem Header="SYSTEM" IsEnabled="False" FontWeight="SemiBold" />
+              <MenuItem Header="Ambient Bezel">
+                <MenuItem x:Name="MenuBezelEnabledItem" Header="Ambient Edge Bezel" Click="OnMenuToggleBezel" />
+                <MenuItem Header="Bezel Animation">
+                  <MenuItem Header="Default" Tag="Default" Click="OnMenuSelectBezelAnimation" />
+                  <MenuItem Header="Music Sync (Playback)" Tag="MusicSync" Click="OnMenuSelectBezelAnimation" />
+                  <MenuItem Header="Idle" Tag="Idle" Click="OnMenuSelectBezelAnimation" />
+                  <MenuItem Header="No Animation" Tag="NoAnimation" Click="OnMenuSelectBezelAnimation" />
+                </MenuItem>
+                <MenuItem Header="Bezel Thickness">
+                  <MenuItem Header="Thin (10 px)" Tag="10" Click="OnMenuSelectBezelThickness" />
+                  <MenuItem Header="Medium (18 px)" Tag="18" Click="OnMenuSelectBezelThickness" />
+                  <MenuItem Header="Bold (30 px)" Tag="30" Click="OnMenuSelectBezelThickness" />
+                </MenuItem>
+                <MenuItem Header="Bezel Glow">
+                  <MenuItem Header="Subtle (40%)" Tag="0.4" Click="OnMenuSelectBezelGlow" />
+                  <MenuItem Header="Balanced (70%)" Tag="0.7" Click="OnMenuSelectBezelGlow" />
+                  <MenuItem Header="Vivid (100%)" Tag="1.0" Click="OnMenuSelectBezelGlow" />
+                </MenuItem>
+                <MenuItem x:Name="MenuBezelNotchItem" Header="Notch Compensation" Click="OnMenuToggleBezelNotch" />
+              </MenuItem>
+
+              <MenuItem Header="Window &amp; Layout">
+                <MenuItem x:Name="MenuTransportHudItem" Header="Show Transport HUD" Click="OnMenuToggleTransportHud" />
+                <MenuItem x:Name="MenuFsPauseItem" Header="Pause in Fullscreen Apps" Click="OnMenuToggleFullscreenPause" />
+                <Separator />
+                <MenuItem x:Name="MenuDragModeItem" Header="Lock / Unlock Drag (Ctrl+Alt+L)" Click="OnLockClicked" />
+                <MenuItem x:Name="MenuFullscreenItem" Header="Full Screen (F11 / Esc)" Click="OnToggleFullscreen" />
+                <MenuItem x:Name="MenuMaximizeItem" Header="Fit to Screen / Restore" Click="OnToggleMaximize" />
+                <MenuItem Header="Center on Primary Screen" Click="OnRecenter" />
+                <MenuItem Header="Minimize to Taskbar (Ctrl+Alt+H)" Click="OnHideClicked" />
+              </MenuItem>
+
+              <Separator />
               <MenuItem Header="Open Studio Settings..." Click="OnMenuOpenSettings" />
               <MenuItem Header="Open Lyrics Cache Folder" Click="OnMenuOpenCache" />
               <MenuItem Header="Quit Lyrics Simulator" Click="OnCloseClicked" />
@@ -183,6 +239,79 @@
         </Border>
       </StackPanel>
     </Grid>
+
+    <!-- Bottom-centered frosted Playback Transport HUD -->
+    <Border x:Name="TransportDock"
+            HorizontalAlignment="Center"
+            VerticalAlignment="Bottom"
+            Margin="0,0,0,10"
+            Background="#CC07090F"
+            BorderBrush="#26FFFFFF"
+            BorderThickness="1"
+            CornerRadius="16"
+            Padding="8,4">
+      <Border.Transitions>
+        <Transitions>
+          <DoubleTransition Property="Opacity" Duration="0:0:0.18" />
+        </Transitions>
+      </Border.Transitions>
+      <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+        <Button x:Name="SeekBackBtn"
+                Click="OnSeekBackClicked"
+                Padding="7,3"
+                FontSize="10.5"
+                FontWeight="SemiBold"
+                Foreground="#E5E7EB"
+                Background="Transparent"
+                BorderThickness="0"
+                CornerRadius="10"
+                ToolTip.Tip="Rewind 10 seconds">-10s</Button>
+        <Button x:Name="PrevTrackBtn"
+                Click="OnPrevTrackClicked"
+                Width="26"
+                Height="24"
+                Padding="0"
+                Background="Transparent"
+                BorderThickness="0"
+                CornerRadius="10"
+                ToolTip.Tip="Previous Track">
+          <Path Data="M 1,1 L 1,9 M 9,1 L 3,5 L 9,9 Z" Fill="#F3F4F6" Stroke="#F3F4F6" StrokeThickness="1.2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Button>
+        <Button x:Name="PlayPauseBtn"
+                Click="OnPlayPauseClicked"
+                Width="30"
+                Height="26"
+                Padding="0"
+                Background="#24FFFFFF"
+                BorderBrush="#40FFFFFF"
+                BorderThickness="1"
+                CornerRadius="12"
+                ToolTip.Tip="Play / Pause">
+          <Path x:Name="PlayPauseIcon" Data="M 2,1 L 9,5 L 2,9 Z" Fill="#FFFFFF" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Button>
+        <Button x:Name="NextTrackBtn"
+                Click="OnNextTrackClicked"
+                Width="26"
+                Height="24"
+                Padding="0"
+                Background="Transparent"
+                BorderThickness="0"
+                CornerRadius="10"
+                ToolTip.Tip="Next Track">
+          <Path Data="M 1,1 L 7,5 L 1,9 Z M 9,1 L 9,9" Fill="#F3F4F6" Stroke="#F3F4F6" StrokeThickness="1.2" HorizontalAlignment="Center" VerticalAlignment="Center" />
+        </Button>
+        <Button x:Name="SeekFwdBtn"
+                Click="OnSeekFwdClicked"
+                Padding="7,3"
+                FontSize="10.5"
+                FontWeight="SemiBold"
+                Foreground="#E5E7EB"
+                Background="Transparent"
+                BorderThickness="0"
+                CornerRadius="10"
+                ToolTip.Tip="Forward 10 seconds">+10s</Button>
+      </StackPanel>
+    </Border>
 
     <!-- Bottom-right resize grip when unlocked & unmaximized -->
     <Border x:Name="ResizeGrip"

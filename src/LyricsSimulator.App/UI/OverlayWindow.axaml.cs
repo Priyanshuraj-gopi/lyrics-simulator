@@ -118,6 +118,9 @@ public partial class OverlayWindow : Window
         DragChrome.IsVisible = !locked;
         DragHandleBadge.IsVisible = !locked;
         ResizeGrip.IsVisible = !locked && !_isFullscreen && !_isMaximized;
+        double chromeOpacity = locked ? 0.22 : 1.0;
+        if (TopControlsBar != null) TopControlsBar.Opacity = chromeOpacity;
+        if (TransportDock != null) TransportDock.Opacity = chromeOpacity;
         Win32Interop.ApplyOverlayStyle(_hwnd, locked);
         if (locked && IsVisible && _hwnd != 0)
             _hoverHitTimer.Start();
@@ -241,7 +244,9 @@ public partial class OverlayWindow : Window
         {
             _hwnd = TryGetPlatformHandle()?.Handle ?? 0;
             _hotkeys = Win32Interop.RegisterOverlayHotkeys(_hwnd);
+#if WINDOWS
             Win32Properties.AddWndProcHookCallback(this, WndProcHook);
+#endif
         }
         Win32Interop.ApplyOverlayStyle(_hwnd, _locked);
         _lastFrostEnabled = _settings.BackdropOpacity > 0.01f;
@@ -274,7 +279,9 @@ public partial class OverlayWindow : Window
             SettingsStore.Save(_settings);
         }
         Win32Interop.UnregisterOverlayHotkeys(_hwnd, _hotkeys);
+#if WINDOWS
         Win32Properties.RemoveWndProcHookCallback(this, WndProcHook);
+#endif
         base.OnClosed(e);
     }
 
@@ -331,6 +338,7 @@ public partial class OverlayWindow : Window
         }
     }
 
+#if WINDOWS
     private nint WndProcHook(nint hWnd, uint msg, nint wParam, nint lParam, ref bool handled)
     {
         if (msg == Win32Interop.WmHotkey)
@@ -341,6 +349,7 @@ public partial class OverlayWindow : Window
         }
         return 0;
     }
+#endif
 
     private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -372,23 +381,66 @@ public partial class OverlayWindow : Window
     private void UpdateHoverClickThrough()
     {
         if (!_locked || _hwnd == 0 || !IsVisible) return;
-        bool shouldAccept = OverlayStyleCombo.IsDropDownOpen || _menuFlyoutOpen || IsCursorOverTopControls();
+        bool shouldAccept = OverlayStyleCombo.IsDropDownOpen || _menuFlyoutOpen
+            || IsCursorOverElement(TopControlsBar)
+            || IsCursorOverElement(TransportDock);
         if (shouldAccept != _tempClickThroughReleased)
         {
             _tempClickThroughReleased = shouldAccept;
             Win32Interop.ApplyOverlayStyle(_hwnd, clickThrough: !shouldAccept);
         }
+        double chromeOpacity = (!_locked || shouldAccept) ? 1.0 : 0.22;
+        if (TopControlsBar != null) TopControlsBar.Opacity = chromeOpacity;
+        if (TransportDock != null) TransportDock.Opacity = chromeOpacity;
     }
 
-    private bool IsCursorOverTopControls()
+    private static bool IsCursorOverElement(Control? element)
     {
-        if (TopControlsBar == null || !TopControlsBar.IsVisible || TopControlsBar.Bounds.Width <= 1)
+        if (element == null || !element.IsVisible || element.Bounds.Width <= 1 || element.Bounds.Height <= 1)
             return false;
         if (!Win32Interop.TryGetCursorPos(out int cx, out int cy))
             return false;
-        var tl = TopControlsBar.PointToScreen(new Point(0, 0));
-        var br = TopControlsBar.PointToScreen(new Point(TopControlsBar.Bounds.Width, TopControlsBar.Bounds.Height));
+        var tl = element.PointToScreen(new Point(0, 0));
+        var br = element.PointToScreen(new Point(element.Bounds.Width, element.Bounds.Height));
         return cx >= tl.X - 4 && cx <= br.X + 4 && cy >= tl.Y - 4 && cy <= br.Y + 4;
+    }
+
+    public void UpdateTransportState(bool isPlaying, PlaybackCapabilities caps)
+    {
+        if (TransportDock != null)
+            TransportDock.IsVisible = _settings.ShowTransportHud;
+        if (PlayPauseBtn != null)
+        {
+            PlayPauseBtn.IsEnabled = caps.HasSession && caps.CanPlayPause;
+            PlayPauseBtn.Opacity = PlayPauseBtn.IsEnabled ? 1.0 : 0.42;
+        }
+        if (PrevTrackBtn != null)
+        {
+            PrevTrackBtn.IsEnabled = caps.HasSession && caps.CanPrevious;
+            PrevTrackBtn.Opacity = PrevTrackBtn.IsEnabled ? 1.0 : 0.35;
+        }
+        if (NextTrackBtn != null)
+        {
+            NextTrackBtn.IsEnabled = caps.HasSession && caps.CanNext;
+            NextTrackBtn.Opacity = NextTrackBtn.IsEnabled ? 1.0 : 0.35;
+        }
+        bool canSeek = caps.HasSession && caps.CanSeek;
+        if (SeekBackBtn != null)
+        {
+            SeekBackBtn.IsEnabled = canSeek;
+            SeekBackBtn.Opacity = canSeek ? 1.0 : 0.35;
+        }
+        if (SeekFwdBtn != null)
+        {
+            SeekFwdBtn.IsEnabled = canSeek;
+            SeekFwdBtn.Opacity = canSeek ? 1.0 : 0.35;
+        }
+        if (PlayPauseIcon != null)
+        {
+            PlayPauseIcon.Data = global::Avalonia.Media.Geometry.Parse(isPlaying
+                ? "M 1,1 L 3.5,1 L 3.5,9 L 1,9 Z M 6.5,1 L 9,1 L 9,9 L 6.5,9 Z"
+                : "M 2,1 L 9,5 L 2,9 Z");
+        }
     }
 
     private void SyncMenuState()
@@ -397,6 +449,14 @@ public partial class OverlayWindow : Window
         string offsetStr = _settings.GlobalOffsetMs >= 0 ? $"+{_settings.GlobalOffsetMs} ms" : $"{_settings.GlobalOffsetMs} ms";
         MenuSyncResetItem.Header = $"Reset Sync ({offsetStr})";
         MenuAlbumThemeItem.Header = $"{(_settings.UseAlbumPalette ? "✓ " : "   ")}Album Art Theme";
+        if (MenuVisualBackdropItem != null)
+            MenuVisualBackdropItem.Header = $"{(_settings.UseVisualBackdrop ? "✓ " : "   ")}Visual Backdrop (Album Blur)";
+        if (MenuTransportHudItem != null)
+            MenuTransportHudItem.Header = $"{(_settings.ShowTransportHud ? "✓ " : "   ")}Show Transport HUD";
+        if (MenuBezelEnabledItem != null)
+            MenuBezelEnabledItem.Header = $"{(_settings.BezelEnabled ? "✓ " : "   ")}Ambient Edge Bezel";
+        if (MenuBezelNotchItem != null)
+            MenuBezelNotchItem.Header = $"{(_settings.BezelNotchCompensation ? "✓ " : "   ")}Notch Compensation";
         MenuFsPauseItem.Header = $"{(_settings.HideInFullscreen ? "✓ " : "   ")}Pause in Fullscreen Apps";
         MenuNetEaseItem.Header = $"{(_settings.EnableNetEaseFallback ? "✓ " : "   ")}NetEase .yrc Fallback";
         MenuDragModeItem.Header = _locked ? "Unlock & Drag (Ctrl+Alt+L)" : "Lock Overlay (Ctrl+Alt+L)";
@@ -470,20 +530,157 @@ public partial class OverlayWindow : Window
         SettingsAppliedFromOverlay?.Invoke();
     }
 
+    private void OnMenuToggleVisualBackdrop(object? sender, RoutedEventArgs e)
+    {
+        _settings.UseVisualBackdrop = !_settings.UseVisualBackdrop;
+        SettingsStore.Save(_settings);
+        SettingsAppliedFromOverlay?.Invoke();
+    }
+
+    private void OnMenuSelectFontFamily(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string family } && !string.IsNullOrWhiteSpace(family))
+        {
+            _settings.FontFamily = family;
+            SettingsStore.Save(_settings);
+            SettingsAppliedFromOverlay?.Invoke();
+        }
+    }
+
+    private void OnMenuSelectVinylMode(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string mode } && !string.IsNullOrWhiteSpace(mode))
+        {
+            _settings.VinylAnimationMode = mode;
+            SettingsStore.Save(_settings);
+            SettingsAppliedFromOverlay?.Invoke();
+        }
+    }
+
+    private void OnMenuSelectColorPreset(object? sender, RoutedEventArgs e)
+    {
+        if (sender is not MenuItem { Tag: string preset }) return;
+        switch (preset)
+        {
+            case "WhiteGold":
+                _settings.OverrideLyricColors = true;
+                _settings.CustomPrimaryTextArgb = 0xFFFFFFFF;
+                _settings.CustomActiveWordArgb = 0xFFFFC857;
+                _settings.CustomSecondaryTextArgb = 0xFF9CA3AF;
+                break;
+            case "IceCyan":
+                _settings.OverrideLyricColors = true;
+                _settings.CustomPrimaryTextArgb = 0xFFF3F8FF;
+                _settings.CustomActiveWordArgb = 0xFF38BDF8;
+                _settings.CustomSecondaryTextArgb = 0xFF94A3B8;
+                break;
+            case "Charcoal":
+                _settings.OverrideLyricColors = true;
+                _settings.CustomPrimaryTextArgb = 0xFF111318;
+                _settings.CustomActiveWordArgb = 0xFFD97706;
+                _settings.CustomSecondaryTextArgb = 0xFF4B5563;
+                break;
+            default:
+                _settings.OverrideLyricColors = false;
+                _settings.CustomPrimaryTextArgb = 0;
+                _settings.CustomActiveWordArgb = 0;
+                _settings.CustomSecondaryTextArgb = 0;
+                break;
+        }
+        SettingsStore.Save(_settings);
+        SettingsAppliedFromOverlay?.Invoke();
+    }
+
+    private void OnMenuToggleTransportHud(object? sender, RoutedEventArgs e)
+    {
+        _settings.ShowTransportHud = !_settings.ShowTransportHud;
+        if (TransportDock != null) TransportDock.IsVisible = _settings.ShowTransportHud;
+        SettingsStore.Save(_settings);
+        SettingsAppliedFromOverlay?.Invoke();
+    }
+
+    private void OnMenuToggleBezel(object? sender, RoutedEventArgs e)
+    {
+        _settings.BezelEnabled = !_settings.BezelEnabled;
+        SettingsStore.Save(_settings);
+        SettingsAppliedFromOverlay?.Invoke();
+    }
+
+    private void OnMenuSelectBezelAnimation(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string mode } && !string.IsNullOrWhiteSpace(mode))
+        {
+            _settings.BezelAnimationMode = mode;
+            SettingsStore.Save(_settings);
+            SettingsAppliedFromOverlay?.Invoke();
+        }
+    }
+
+    private void OnMenuSelectBezelThickness(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: not null } item && float.TryParse(item.Tag.ToString(), CultureInfo.InvariantCulture, out float px))
+        {
+            _settings.BezelThickness = Math.Clamp(px, 4f, 48f);
+            SettingsStore.Save(_settings);
+            SettingsAppliedFromOverlay?.Invoke();
+        }
+    }
+
+    private void OnMenuSelectBezelGlow(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: not null } item && float.TryParse(item.Tag.ToString(), CultureInfo.InvariantCulture, out float glow))
+        {
+            _settings.BezelGlow = Math.Clamp(glow, 0f, 1f);
+            SettingsStore.Save(_settings);
+            SettingsAppliedFromOverlay?.Invoke();
+        }
+    }
+
+    private void OnMenuSelectPlayer(object? sender, RoutedEventArgs e)
+    {
+        if (sender is MenuItem { Tag: string player } && !string.IsNullOrWhiteSpace(player))
+        {
+            _settings.PreferredPlayer = player;
+            SettingsStore.Save(_settings);
+            SettingsAppliedFromOverlay?.Invoke();
+        }
+    }
+
+    private void OnMenuToggleBezelNotch(object? sender, RoutedEventArgs e)
+    {
+        _settings.BezelNotchCompensation = !_settings.BezelNotchCompensation;
+        SettingsStore.Save(_settings);
+        SettingsAppliedFromOverlay?.Invoke();
+    }
+
     private void OnMenuOpenSettings(object? sender, RoutedEventArgs e) => OpenSettingsRequested?.Invoke();
     private void OnMenuOpenCache(object? sender, RoutedEventArgs e)
     {
         Directory.CreateDirectory(SettingsStore.CacheDir);
-        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", SettingsStore.CacheDir) { UseShellExecute = true });
+        string launcher = OperatingSystem.IsMacOS() ? "open" : (OperatingSystem.IsWindows() ? "explorer.exe" : "xdg-open");
+        System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(launcher, SettingsStore.CacheDir) { UseShellExecute = true });
     }
     private void OnMenuResetSync(object? sender, RoutedEventArgs e) => OffsetResetRequested?.Invoke();
     private void OnReloadLyrics(object? sender, RoutedEventArgs e) => ReloadLyricsRequested?.Invoke();
     private void OnToggleFullscreen(object? sender, RoutedEventArgs e) => FullscreenToggled?.Invoke();
     private void OnToggleMaximize(object? sender, RoutedEventArgs e) => ToggleMaximizeFit();
     private void OnCloseClicked(object? sender, RoutedEventArgs e) => CloseRequested?.Invoke();
+    private void OnNudgeEarlier1s(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(-1000);
     private void OnNudgeEarlier(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(-50);
     private void OnNudgeLater(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(50);
+    private void OnNudgeLater1s(object? sender, RoutedEventArgs e) => OffsetNudged?.Invoke(1000);
     private void OnLockClicked(object? sender, RoutedEventArgs e) => LockToggled?.Invoke();
     private void OnHideClicked(object? sender, RoutedEventArgs e) => HideRequested?.Invoke();
     private void OnRecenter(object? sender, RoutedEventArgs e) => RecenterRequested?.Invoke();
+
+    public event Action? PlayPauseRequested;
+    public event Action? PreviousTrackRequested;
+    public event Action? NextTrackRequested;
+    public event Action<double>? SeekRelativeRequested;
+
+    private void OnPlayPauseClicked(object? sender, RoutedEventArgs e) => PlayPauseRequested?.Invoke();
+    private void OnPrevTrackClicked(object? sender, RoutedEventArgs e) => PreviousTrackRequested?.Invoke();
+    private void OnNextTrackClicked(object? sender, RoutedEventArgs e) => NextTrackRequested?.Invoke();
+    private void OnSeekBackClicked(object? sender, RoutedEventArgs e) => SeekRelativeRequested?.Invoke(-10_000);
+    private void OnSeekFwdClicked(object? sender, RoutedEventArgs e) => SeekRelativeRequested?.Invoke(10_000);
 }

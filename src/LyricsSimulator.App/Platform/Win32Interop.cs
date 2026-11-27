@@ -19,6 +19,7 @@ internal readonly record struct HotkeyRegistrationResult(bool DragOk, int DragEr
 
 internal static partial class Win32Interop
 {
+#if WINDOWS
     private const int GwlStyle = -16;
     private const int GwlExStyle = -20;
     private const nint WsExTransparent = 0x00000020;
@@ -247,4 +248,14 @@ internal static partial class Win32Interop
             return false;
         }
     }
+#else
+    public static void ApplyOverlayStyle(nint hwnd, bool clickThrough) { }
+    public static void ApplyAppleFrostBackdrop(nint hwnd, bool enabled, bool rounded = true) { }
+    public static bool TryGetCursorPos(out int x, out int y) { x = y = 0; return false; }
+    public static bool TryGetMonitorBoundsPixels(nint hwnd, out ScreenRect monitor, out ScreenRect workArea) { monitor = default; workArea = default; return false; }
+    public static void SetWindowBoundsPixels(nint hwnd, int x, int y, int widthPx, int heightPx) { }
+    public static HotkeyRegistrationResult RegisterOverlayHotkeys(nint hwnd) => new(true, 0, true, 0);
+    public static void UnregisterOverlayHotkeys(nint hwnd, HotkeyRegistrationResult owned) { }
+    public static bool IsFullscreenAppActive(nint ownOverlayHwnd = 0, nint ownSettingsHwnd = 0) => false;
+#endif
 }

@@ -48,9 +48,33 @@
           <StackPanel Spacing="7">
             <TextBlock Text="BEHAVIOR" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.4" Foreground="#7A8190" />
             <CheckBox x:Name="AlbumPaletteCheck" Content="Album Art Accent" Click="OnOptionChanged" FontSize="12" />
+            <CheckBox x:Name="VisualBackdropCheck" Content="Visual Backdrop (Album Blur)" Click="OnOptionChanged" FontSize="12" />
+            <CheckBox x:Name="TransportHudCheck" Content="Show Playback Transport HUD" Click="OnOptionChanged" FontSize="12" />
             <CheckBox x:Name="FullscreenHideCheck" Content="Pause in Fullscreen" Click="OnOptionChanged" FontSize="12" />
             <CheckBox x:Name="NetEaseCheck" Content="NetEase .yrc Fallback" Click="OnOptionChanged" FontSize="12" />
             <CheckBox x:Name="StartupCheck" Content="Start with Windows" Click="OnStartupChanged" FontSize="12" />
+          </StackPanel>
+
+          <Border Height="1" Background="#24272F" />
+
+          <StackPanel Spacing="7">
+            <TextBlock Text="TYPOGRAPHY &amp; BEZEL" FontSize="10" FontWeight="SemiBold" LetterSpacing="1.4" Foreground="#7A8190" />
+            <ComboBox x:Name="FontFamilyCombo" SelectionChanged="OnFontFamilyChanged" HorizontalAlignment="Stretch" FontSize="12">
+              <ComboBoxItem Content="Segoe UI Variable Display" />
+              <ComboBoxItem Content="Segoe UI" />
+              <ComboBoxItem Content="Cascadia Mono" />
+              <ComboBoxItem Content="Consolas" />
+              <ComboBoxItem Content="Georgia" />
+              <ComboBoxItem Content="Bahnschrift" />
+            </ComboBox>
+            <CheckBox x:Name="BezelEnabledCheck" Content="Ambient Edge Bezel (Lumn)" Click="OnOptionChanged" FontSize="12" />
+            <ComboBox x:Name="BezelAnimCombo" SelectionChanged="OnBezelAnimChanged" HorizontalAlignment="Stretch" FontSize="12">
+              <ComboBoxItem Content="Default" />
+              <ComboBoxItem Content="MusicSync" />
+              <ComboBoxItem Content="Idle" />
+              <ComboBoxItem Content="NoAnimation" />
+            </ComboBox>
+            <CheckBox x:Name="BezelNotchCheck" Content="Notch Compensation" Click="OnOptionChanged" FontSize="12" />
           </StackPanel>
 
           <Border Height="1" Background="#24272F" />

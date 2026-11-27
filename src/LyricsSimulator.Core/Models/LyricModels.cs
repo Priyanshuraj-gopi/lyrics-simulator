@@ -15,12 +15,21 @@ public enum LyricsSourceKind
     Plain
 }
 
+public enum TimingQuality
+{
+    LineOnlyTiming,
+    EstimatedWordTiming,
+    ExactWordTiming
+}
+
 public sealed record LyricDocument(
     string TrackKey,
     bool IsSynced,
     bool IsInstrumental,
     LyricsSourceKind Source,
-    IReadOnlyList<LyricLine> Lines);
+    IReadOnlyList<LyricLine> Lines,
+    int TrackOffsetMs = 0,
+    TimingQuality TimingQuality = TimingQuality.EstimatedWordTiming);
 
 public readonly record struct TrackInfo(
     string SourceAppId,
@@ -33,6 +42,60 @@ public readonly record struct TrackInfo(
     public static TrackInfo Empty => new(string.Empty, string.Empty, string.Empty, string.Empty, 0, null);
     public bool IsEmpty => string.IsNullOrWhiteSpace(Title);
     public string NormalizedKey => $"{(Artist ?? string.Empty).Trim().ToLowerInvariant()}|{(Title ?? string.Empty).Trim().ToLowerInvariant()}";
+
+    /// <summary>
+    /// Normalizes GSMTC metadata across players (notably Apple Music on Windows, which often packs
+    /// "Artist — Album" into Artist with an empty or duplicated Album field).
+    /// </summary>
+    public static TrackInfo FromMediaProperties(
+        string? sourceAppId,
+        string? title,
+        string? artist,
+        string? album,
+        double durationMs,
+        byte[]? thumbnailBytes)
+    {
+        string cleanTitle = (title ?? string.Empty).Trim();
+        string cleanArtist = (artist ?? string.Empty).Trim();
+        string cleanAlbum = (album ?? string.Empty).Trim();
+
+        if (!string.IsNullOrEmpty(cleanArtist))
+        {
+            if (!string.IsNullOrEmpty(cleanAlbum))
+            {
+                foreach (string sep in new[] { " — ", " – ", " - " })
+                {
+                    string suffix = sep + cleanAlbum;
+                    if (cleanArtist.EndsWith(suffix, StringComparison.OrdinalIgnoreCase) && cleanArtist.Length > suffix.Length)
+                    {
+                        cleanArtist = cleanArtist[..^suffix.Length].Trim();
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                foreach (string sep in new[] { " — ", " – " })
+                {
+                    int idx = cleanArtist.IndexOf(sep, StringComparison.Ordinal);
+                    if (idx > 0)
+                    {
+                        cleanAlbum = cleanArtist[(idx + sep.Length)..].Trim();
+                        cleanArtist = cleanArtist[..idx].Trim();
+                        break;
+                    }
+                }
+            }
+        }
+
+        return new TrackInfo(
+            sourceAppId ?? string.Empty,
+            cleanTitle,
+            cleanArtist,
+            cleanAlbum,
+            durationMs,
+            thumbnailBytes);
+    }
 }
 
 public enum LyricsLoadState
@@ -56,7 +119,65 @@ public readonly record struct LyricFrame(
     float ActiveWordProgress,
     IReadOnlyList<LyricLine> Lines,
     bool IsInstrumental = false,
-    LyricsLoadState LoadState = LyricsLoadState.Ready);
+    LyricsLoadState LoadState = LyricsLoadState.Ready,
+    byte[]? ThumbnailBytes = null,
+    string TrackKey = "",
+    TimingQuality TimingQuality = TimingQuality.EstimatedWordTiming);
+
+public readonly record struct SyncDiagnosticSnapshot(
+    string Track,
+    string MediaSource,
+    double PlaybackPositionMs,
+    DateTimeOffset LastTimelineUpdateUtc,
+    double PlaybackRate,
+    double ClockExtrapolatedMs,
+    int GlobalOffsetMs,
+    int TrackOffsetMs,
+    int EffectiveOffsetMs,
+    int ActiveLineIndex,
+    int ActiveWordIndex,
+    float ActiveWordProgress,
+    TimingQuality TimingQuality,
+    LyricsSourceKind LyricSource,
+    string RendererId,
+    double RenderFrameIntervalMs,
+    long ClockUpdatedTicks,
+    long FrameCalculatedTicks,
+    long RendererInvokedTicks);
+
+public enum BezelAnimationMode
+{
+    Default,
+    MusicSync,
+    Idle,
+    NoAnimation
+}
+
+public enum VinylAnimationMode
+{
+    Spin,
+    Flip3D,
+    Rotate3D
+}
+
+public readonly record struct PlaybackCapabilities(
+    bool HasSession,
+    bool CanPlayPause,
+    bool CanNext,
+    bool CanPrevious,
+    bool CanSeek)
+{
+    public static PlaybackCapabilities None => new(false, false, false, false, false);
+
+    public static long ComputeClampedSeekTicks(long startTicks, long endTicks, long currentTicks, double deltaMs)
+    {
+        long deltaTicks = (long)Math.Round(deltaMs * TimeSpan.TicksPerMillisecond);
+        long target = currentTicks + deltaTicks;
+        if (target < startTicks) return startTicks;
+        if (endTicks > startTicks && target > endTicks) return endTicks;
+        return target;
+    }
+}
 
 public readonly record struct StyleTheme(
     uint AccentArgb,
@@ -66,7 +187,19 @@ public readonly record struct StyleTheme(
     float FontScale,
     float BackdropOpacity,
     uint BackdropArgb = 0xFF101218,
-    bool IsFullScreen = false)
+    bool IsFullScreen = false,
+    bool IsLightBackdrop = false,
+    bool UseVisualBackdrop = false,
+    string FontFamily = "Segoe UI Variable Display",
+    VinylAnimationMode VinylMode = VinylAnimationMode.Spin,
+    bool MessagesShowNotificationCard = false,
+    bool BezelEnabled = false,
+    BezelAnimationMode BezelAnimation = BezelAnimationMode.Default,
+    float BezelThickness = 18f,
+    float BezelGlow = 0.7f,
+    bool BezelNotchCompensation = false,
+    uint BezelPrimaryArgb = 0,
+    uint BezelSecondaryArgb = 0)
 {
     public static StyleTheme StudioDefault => new(
         AccentArgb: 0xFFE5A93C,
@@ -108,6 +241,24 @@ public sealed class AppSettings
     public double OverlayWidth { get; set; } = 820;
     public double OverlayHeight { get; set; } = 210;
     public string PreferredPlayer { get; set; } = "Auto";
+    public string FontFamily { get; set; } = "Segoe UI Variable Display";
+    public bool UseVisualBackdrop { get; set; } = false;
+    public string VinylAnimationMode { get; set; } = "Spin";
+    public bool MessagesShowNotificationCard { get; set; } = false;
+    public bool ShowTransportHud { get; set; } = true;
+    public bool OverrideLyricColors { get; set; } = false;
+    public uint CustomPrimaryTextArgb { get; set; } = 0;
+    public uint CustomActiveWordArgb { get; set; } = 0;
+    public uint CustomSecondaryTextArgb { get; set; } = 0;
+    public bool BezelEnabled { get; set; } = false;
+    public string BezelAnimationMode { get; set; } = "Default";
+    public float BezelThickness { get; set; } = 18f;
+    public float BezelGlow { get; set; } = 0.7f;
+    public bool BezelNotchCompensation { get; set; } = false;
+    public bool BezelOverrideColor { get; set; } = false;
+    public uint BezelPrimaryArgb { get; set; } = 0;
+    public uint BezelSecondaryArgb { get; set; } = 0;
+    public int BezelMonitorIndex { get; set; } = -1;
 }
 
 public interface IMediaSessionSource : IDisposable
@@ -115,6 +266,16 @@ public interface IMediaSessionSource : IDisposable
     event Action<TrackInfo>? TrackChanged;
     event Action<bool, double, double, DateTimeOffset, double>? PlaybackUpdated;
     Task StartAsync(CancellationToken ct = default);
+}
+
+public interface IMediaTransportController
+{
+    event Action<PlaybackCapabilities>? CapabilitiesChanged;
+    PlaybackCapabilities CurrentCapabilities { get; }
+    Task<bool> TryTogglePlayPauseAsync(CancellationToken ct = default);
+    Task<bool> TrySkipNextAsync(CancellationToken ct = default);
+    Task<bool> TrySkipPreviousAsync(CancellationToken ct = default);
+    Task<bool> TrySeekRelativeAsync(double deltaMs, CancellationToken ct = default);
 }
 
 public interface ILyricsService

@@ -17,6 +17,7 @@ public sealed class LyricCanvasControl : Control
 {
     private readonly Lock _sync = new();
     private RenderScratch? _scratch;
+    private bool _detached;
     private ILyricRenderer _renderer = RendererRegistry.All[0];
     private LyricFrame _frame = SampleLyrics.EvaluateAt(4200, isPlaying: false);
     private StyleTheme _theme = StyleTheme.StudioDefault;
@@ -46,11 +47,21 @@ public sealed class LyricCanvasControl : Control
         context.Custom(new LyricDrawOp(new Rect(Bounds.Size), renderer, frame, theme, this));
     }
 
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        lock (_sync)
+        {
+            _detached = false;
+        }
+    }
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
         base.OnDetachedFromVisualTree(e);
         lock (_sync)
         {
+            _detached = true;
             _scratch?.Dispose();
             _scratch = null;
         }
@@ -85,9 +96,11 @@ public sealed class LyricCanvasControl : Control
 
             lock (owner._sync)
             {
+                if (owner._detached) return;
                 var scratch = owner.GetOrCreateScratch();
                 canvas.Save();
                 renderer.Render(in frame, canvas, size, in theme, scratch);
+                AmbientBezelRenderer.Render(canvas, size, in frame, in theme, scratch);
                 canvas.Restore();
             }
         }

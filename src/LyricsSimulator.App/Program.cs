@@ -33,6 +33,7 @@ internal static class Program
     public static AppBuilder BuildAvaloniaApp() =>
         AppBuilder.Configure<App>()
             .UsePlatformDetect()
+#if WINDOWS
             .With(new Win32PlatformOptions
             {
                 // Explicit composition chain: exclude LowLatencyDxgiSwapChain so Transparent overlays never turn black.
@@ -48,6 +49,9 @@ internal static class Program
                     Win32RenderingMode.Software
                 ]
             })
+#else
+            .With(new MacOSPlatformOptions { ShowInDock = true })
+#endif
             .LogToTrace();
 
     private static int RunSelfTest()
