@@ -1,6 +1,8 @@
 using System.Globalization;
+using System.IO.Compression;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using LyricsSimulator.Core.Models;
 
 namespace LyricsSimulator.Core.Engine;
@@ -23,6 +25,15 @@ public static partial class LrcParser
 
     [GeneratedRegex(@"\((\d+),(\d+),\d+\)([^\(]*)")]
     private static partial Regex YrcWordRegex();
+
+    [GeneratedRegex(@"^\[(\d+),(\d+)\](.+)$")]
+    private static partial Regex KrcLineRegex();
+
+    [GeneratedRegex(@"<(\d+),(\d+),\d+>([^<\r\n]*)")]
+    private static partial Regex KrcWordRegex();
+
+    private static readonly byte[] KrcXorKey =
+        [0x40, 0x47, 0x61, 0x77, 0x5E, 0x32, 0x74, 0x47, 0x51, 0x36, 0x31, 0x2D, 0xCE, 0xD2, 0x6E, 0x69];
 
     public static IReadOnlyList<LyricLine> ParseLrc(string raw, double fallbackDurationMs = 0, bool includeTranslations = false)
     {
@@ -255,6 +266,160 @@ public static partial class LrcParser
         }
 
         return result;
+    }
+
+    public static string? DecodeKrcBytes(ReadOnlySpan<byte> encrypted)
+    {
+        if (encrypted.Length <= 4 || encrypted[0] != (byte)'k' || encrypted[1] != (byte)'r' || encrypted[2] != (byte)'c' || encrypted[3] != (byte)'1')
+            return null;
+
+        byte[] xored = new byte[encrypted.Length - 4];
+        for (int i = 0; i < xored.Length; i++)
+            xored[i] = (byte)(encrypted[i + 4] ^ KrcXorKey[i & 15]);
+
+        try
+        {
+            using var ms = new MemoryStream(xored);
+            using var zlib = new ZLibStream(ms, CompressionMode.Decompress);
+            using var reader = new StreamReader(zlib, Encoding.UTF8);
+            return reader.ReadToEnd().TrimStart('\uFEFF');
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public static IReadOnlyList<LyricLine> ParseKrc(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return [];
+
+        int offsetMs = 0;
+        var offsetMatch = OffsetTagRegex().Match(raw);
+        if (offsetMatch.Success && int.TryParse(offsetMatch.Groups[1].Value, out int parsedOffset))
+            offsetMs = parsedOffset;
+
+        var result = new List<LyricLine>();
+        foreach (string rawLine in raw.TrimStart('\uFEFF').Split('\n'))
+        {
+            string line = rawLine.Trim();
+            if (line.Length == 0) continue;
+            var lm = KrcLineRegex().Match(line);
+            if (!lm.Success) continue;
+
+            double lineStart = Math.Max(0, double.Parse(lm.Groups[1].Value, CultureInfo.InvariantCulture) + offsetMs);
+            double lineDur = Math.Max(100.0, double.Parse(lm.Groups[2].Value, CultureInfo.InvariantCulture));
+            var matches = KrcWordRegex().Matches(lm.Groups[3].Value);
+            var words = new List<WordSpan>(matches.Count);
+
+            for (int i = 0; i < matches.Count; i++)
+            {
+                var wm = matches[i];
+                double relStart = double.Parse(wm.Groups[1].Value, CultureInfo.InvariantCulture);
+                double wDur = Math.Max(30.0, double.Parse(wm.Groups[2].Value, CultureInfo.InvariantCulture));
+                string rawToken = wm.Groups[3].Value;
+                bool hasSpace = rawToken.Length > 0 && char.IsWhiteSpace(rawToken[^1]);
+                string token = rawToken.Trim();
+                if (token.Length > 0)
+                {
+                    double wStart = lineStart + relStart;
+                    words.Add(new WordSpan(token, wStart, wStart + wDur, hasSpace && i < matches.Count - 1));
+                }
+            }
+
+            if (words.Count > 0)
+                result.Add(new LyricLine(lineStart, lineStart + lineDur, JoinWords(words), words));
+        }
+        return result;
+    }
+
+    public static (IReadOnlyList<LyricLine> Lines, bool HasWordTimings) ParseTtml(string ttmlXml)
+    {
+        if (string.IsNullOrWhiteSpace(ttmlXml)) return ([], false);
+        try
+        {
+            var doc = XDocument.Parse(ttmlXml);
+            var pElements = doc.Descendants().Where(e => e.Name.LocalName == "p");
+            var result = new List<LyricLine>();
+            bool anyWordTimed = false;
+
+            foreach (var p in pElements)
+            {
+                if (!TryParseTtmlTimeMs(p.Attribute("begin")?.Value, out double pStart))
+                    continue;
+                double pEnd = TryParseTtmlTimeMs(p.Attribute("end")?.Value, out double parsedEnd)
+                    ? Math.Max(pStart + 150.0, parsedEnd)
+                    : pStart + 4000.0;
+
+                var spans = p.Elements().Where(e => e.Name.LocalName == "span" && e.Attribute("begin") != null).ToList();
+                if (spans.Count > 0)
+                {
+                    anyWordTimed = true;
+                    var words = new List<WordSpan>(spans.Count);
+                    for (int i = 0; i < spans.Count; i++)
+                    {
+                        var sp = spans[i];
+                        if (!TryParseTtmlTimeMs(sp.Attribute("begin")?.Value, out double wStart)) continue;
+                        double wEnd = TryParseTtmlTimeMs(sp.Attribute("end")?.Value, out double we) ? Math.Max(wStart + 30.0, we) : pEnd;
+                        string rawText = sp.Value;
+                        bool hasSpace = (rawText.Length > 0 && char.IsWhiteSpace(rawText[^1])) || (sp.NextNode is XText xt && xt.Value.Length > 0 && char.IsWhiteSpace(xt.Value[0]));
+                        string token = rawText.Trim();
+                        if (token.Length > 0)
+                            words.Add(new WordSpan(token, wStart, wEnd, hasSpace && i < spans.Count - 1));
+                    }
+                    if (words.Count > 0)
+                        result.Add(new LyricLine(pStart, pEnd, JoinWords(words), words));
+                }
+                else
+                {
+                    string text = string.Join(" ", p.Value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+                    if (!string.IsNullOrWhiteSpace(text))
+                        result.Add(new LyricLine(pStart, pEnd, text, SynthesizeWords(text, pStart, pEnd)));
+                }
+            }
+
+            result.Sort((a, b) => a.StartMs.CompareTo(b.StartMs));
+            return (result, anyWordTimed);
+        }
+        catch
+        {
+            return ([], false);
+        }
+    }
+
+    private static bool TryParseTtmlTimeMs(string? value, out double ms)
+    {
+        ms = 0;
+        if (string.IsNullOrWhiteSpace(value)) return false;
+        string s = value.Trim();
+        if (s.EndsWith("ms", StringComparison.OrdinalIgnoreCase))
+            return double.TryParse(s[..^2], NumberStyles.Float, CultureInfo.InvariantCulture, out ms);
+        if (s.EndsWith('s'))
+        {
+            if (double.TryParse(s[..^1], NumberStyles.Float, CultureInfo.InvariantCulture, out double sec))
+            {
+                ms = sec * 1000.0;
+                return true;
+            }
+            return false;
+        }
+        string[] parts = s.Split(':');
+        if (parts.Length == 2 &&
+            double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double m) &&
+            double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double sec2))
+        {
+            ms = (m * 60.0 + sec2) * 1000.0;
+            return true;
+        }
+        if (parts.Length == 3 &&
+            double.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out double h) &&
+            double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double m3) &&
+            double.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out double sec3))
+        {
+            ms = (h * 3600.0 + m3 * 60.0 + sec3) * 1000.0;
+            return true;
+        }
+        return double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out ms);
     }
 
     public static IReadOnlyList<LyricLine> ParsePlain(string plainText, double durationMs)

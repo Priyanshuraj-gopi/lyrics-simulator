@@ -1,3 +1,4 @@
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using LyricsSimulator.Core.Engine;
@@ -124,6 +125,83 @@ public sealed class SyncMatrixTests
         }
 
         Assert.Equal(300_000.0, clock.GetPositionMs(), precision: 1);
+    }
+
+    [Fact]
+    public void ScenarioJ_ParseTtml_ExtractsExactWordSpansAndLineFallback()
+    {
+        const string ttml = """
+            <tt xmlns="http://www.w3.org/ns/ttml">
+              <body>
+                <div>
+                  <p begin="00:01.000" end="00:03.500">
+                    <span begin="00:01.000" end="00:01.800">Hello </span>
+                    <span begin="00:01.800" end="00:03.500">world</span>
+                  </p>
+                  <p begin="4.0s" end="6.5s">Line only fallback</p>
+                </div>
+              </body>
+            </tt>
+            """;
+        var (lines, hasWords) = LrcParser.ParseTtml(ttml);
+        Assert.True(hasWords);
+        Assert.Equal(2, lines.Count);
+        Assert.Equal("Hello world", lines[0].Text);
+        Assert.Equal(2, lines[0].Words.Count);
+        Assert.Equal(1000, lines[0].Words[0].StartMs);
+        Assert.Equal(1800, lines[0].Words[0].EndMs);
+        Assert.Equal(4000, lines[1].StartMs);
+        Assert.Equal(6500, lines[1].EndMs);
+    }
+
+    [Fact]
+    public async Task ScenarioK_KugouKrcDecodeFetchAndCachePreserveExactWordTiming()
+    {
+        const string krcText = "[1000,2000]<0,600,0>Word <600,1400,0>sync";
+        byte[] key = [0x40, 0x47, 0x61, 0x77, 0x5E, 0x32, 0x74, 0x47, 0x51, 0x36, 0x31, 0x2D, 0xCE, 0xD2, 0x6E, 0x69];
+        byte[] compressed;
+        using (var ms = new MemoryStream())
+        {
+            using (var zs = new ZLibStream(ms, CompressionLevel.Fastest, leaveOpen: true))
+                zs.Write(Encoding.UTF8.GetBytes(krcText));
+            compressed = ms.ToArray();
+        }
+        byte[] encrypted = new byte[4 + compressed.Length];
+        Encoding.ASCII.GetBytes("krc1", encrypted.AsSpan(0, 4));
+        for (int i = 0; i < compressed.Length; i++)
+            encrypted[4 + i] = (byte)(compressed[i] ^ key[i & 15]);
+
+        string b64 = Convert.ToBase64String(encrypted);
+        string tempDir = Path.Combine(Path.GetTempPath(), "ls_krc_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var svc = new LyricsService(tempDir, new HttpClient(new StubHandler(req =>
+            {
+                string u = req.RequestUri!.OriginalString;
+                if (u.Contains("lyrics.kugou.com/search"))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"candidates":[{"id":"123","accesskey":"abc","song":"Track","singer":"Artist","duration":180000}]}""", Encoding.UTF8, "application/json") };
+                if (u.Contains("lyrics.kugou.com/download"))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent($$"""{"content":"{{b64}}"}""", Encoding.UTF8, "application/json") };
+                return new HttpResponseMessage(HttpStatusCode.NotFound);
+            })));
+
+            var track = new TrackInfo("AppleMusic", "Track", "Artist", "", 180_000, null);
+            var doc = await svc.GetLyricsAsync(track, false, false);
+            Assert.NotNull(doc);
+            Assert.Equal(LyricsSourceKind.KugouKrc, doc!.Source);
+            Assert.Equal(TimingQuality.ExactWordTiming, doc.TimingQuality);
+            Assert.Equal("Word sync", doc.Lines[0].Text);
+            Assert.Equal(1600, doc.Lines[0].Words[1].StartMs);
+
+            var cached = await svc.GetLyricsAsync(track, false, false);
+            Assert.NotNull(cached);
+            Assert.Equal(LyricsSourceKind.Cache, cached!.Source);
+            Assert.Equal(TimingQuality.ExactWordTiming, cached.TimingQuality);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+        }
     }
 
     private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> fn) : HttpMessageHandler

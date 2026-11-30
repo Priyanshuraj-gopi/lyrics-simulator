@@ -16,6 +16,7 @@ public sealed partial class LyricsService : ILyricsService
 
     private readonly HttpClient _http;
     private long _netEaseBlockedUntilUtcTicks;
+    private long _kugouBlockedUntilUtcTicks;
 
     public string CacheDirectory { get; }
 
@@ -65,6 +66,11 @@ public sealed partial class LyricsService : ILyricsService
     private void TripNetEaseBreaker() =>
         Interlocked.Exchange(ref _netEaseBlockedUntilUtcTicks, (DateTimeOffset.UtcNow + NetEaseBreakerDuration).UtcTicks);
 
+    public bool IsKugouBreakerOpen => DateTimeOffset.UtcNow.UtcTicks < Interlocked.Read(ref _kugouBlockedUntilUtcTicks);
+
+    private void TripKugouBreaker() =>
+        Interlocked.Exchange(ref _kugouBlockedUntilUtcTicks, (DateTimeOffset.UtcNow + NetEaseBreakerDuration).UtcTicks);
+
     public async Task<LyricDocument?> GetLyricsAsync(TrackInfo track, bool bypassCache, bool enableNetEase, CancellationToken ct = default) =>
         (await GetLyricsWithStateAsync(track, bypassCache, enableNetEase, ct)).Doc;
 
@@ -76,6 +82,7 @@ public sealed partial class LyricsService : ILyricsService
         string basePath = GetCacheBasePath(track);
         string legacyLrcPath = GetLegacyBasePath(track) + ".lrc";
         string lrcPath = basePath + ".lrc";
+        string ttmlPath = basePath + ".ttml";
         string metaPath = basePath + ".meta.json";
         string missPath = basePath + ".miss";
 
@@ -84,7 +91,26 @@ public sealed partial class LyricsService : ILyricsService
             TrackMeta? meta = await TryReadMetaAsync(metaPath, ct);
             int savedOffsetMs = meta?.OffsetMs ?? 0;
 
-            // 1. Richness priority: NetEase YRC metadata outranks .lrc
+            // 1. Richness priority: TTML / KRC / NetEase YRC word-level metadata outranks .lrc
+            if (meta != null && !string.IsNullOrWhiteSpace(meta.RawTtml))
+            {
+                var (ttmlLines, hasWords) = LrcParser.ParseTtml(meta.RawTtml);
+                if (ttmlLines.Count > 0)
+                    return (new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.Cache, ttmlLines, savedOffsetMs, hasWords ? TimingQuality.ExactWordTiming : TimingQuality.EstimatedWordTiming), LyricsLoadState.Ready);
+            }
+            if (File.Exists(ttmlPath))
+            {
+                string rawTtml = await File.ReadAllTextAsync(ttmlPath, ct);
+                var (ttmlLines, hasWords) = LrcParser.ParseTtml(rawTtml);
+                if (ttmlLines.Count > 0)
+                    return (new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.Cache, ttmlLines, savedOffsetMs, hasWords ? TimingQuality.ExactWordTiming : TimingQuality.EstimatedWordTiming), LyricsLoadState.Ready);
+            }
+            if (meta != null && !string.IsNullOrWhiteSpace(meta.RawKrc))
+            {
+                var krcLines = LrcParser.ParseKrc(meta.RawKrc);
+                if (krcLines.Count > 0)
+                    return (new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.Cache, krcLines, savedOffsetMs, TimingQuality.ExactWordTiming), LyricsLoadState.Ready);
+            }
             if (meta != null && !string.IsNullOrWhiteSpace(meta.RawYrc))
             {
                 var yrcLines = LrcParser.ParseYrc(meta.RawYrc);
@@ -136,7 +162,26 @@ public sealed partial class LyricsService : ILyricsService
             }
         }
 
-        // 1. Optional NetEase .yrc word-level source (circuit-broken)
+        // 1. Tokenless Kugou .krc word-level source (circuit-broken)
+        if (track.DurationMs > 1000 && !IsKugouBreakerOpen)
+        {
+            var (krcDoc, rawKrc) = await TryFetchKugouKrcAsync(track, ct);
+            if (krcDoc != null)
+            {
+                ct.ThrowIfCancellationRequested();
+                await WriteAtomicAsync(metaPath, JsonSerializer.Serialize(new TrackMeta
+                {
+                    Source = "kugou",
+                    DurationSec = track.DurationMs / 1000.0,
+                    RawKrc = rawKrc
+                }, AppJsonContext.Default.TrackMeta), ct);
+                TryDeleteFile(lrcPath);
+                TryDeleteFile(missPath);
+                return (krcDoc, LyricsLoadState.Ready);
+            }
+        }
+
+        // 2. Optional NetEase .yrc word-level source (circuit-broken)
         if (enableNetEase && !IsNetEaseBreakerOpen)
         {
             var (yrcDoc, rawYrc) = await TryFetchNetEaseAsync(track, ct);
@@ -474,6 +519,102 @@ public sealed partial class LyricsService : ILyricsService
         catch
         {
             TripNetEaseBreaker();
+            return (null, null);
+        }
+    }
+
+    private async Task<(LyricDocument? Doc, string? RawKrc)> TryFetchKugouKrcAsync(TrackInfo track, CancellationToken ct)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        cts.CancelAfter(TimeSpan.FromMilliseconds(2800));
+
+        try
+        {
+            string normTitle = NormalizeTitle(track.Title);
+            string normArtist = NormalizeTitle(track.Artist);
+            string primaryArtist = ExtractPrimaryArtist(track.Artist);
+            string kw = Uri.EscapeDataString(string.IsNullOrEmpty(primaryArtist) ? normTitle : $"{normTitle} {primaryArtist}");
+            long durMs = (long)Math.Round(track.DurationMs);
+
+            using var searchResp = await _http.GetAsync(
+                $"https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&keyword={kw}&duration={durMs}",
+                HttpCompletionOption.ResponseHeadersRead,
+                cts.Token);
+            if (searchResp.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
+            {
+                TripKugouBreaker();
+                return (null, null);
+            }
+            if (!searchResp.IsSuccessStatusCode) return (null, null);
+
+            using var searchJson = await ReadBoundedJsonAsync(searchResp, cts.Token);
+            if (searchJson == null ||
+                !searchJson.RootElement.TryGetProperty("candidates", out var candidates) ||
+                candidates.ValueKind != JsonValueKind.Array)
+                return (null, null);
+
+            string? bestId = null;
+            string? bestKey = null;
+            double bestDelta = double.MaxValue;
+
+            foreach (var cand in candidates.EnumerateArray())
+            {
+                if (cand.ValueKind != JsonValueKind.Object) continue;
+                string? id = cand.TryGetProperty("id", out var idEl) ? idEl.ToString() : null;
+                string? key = cand.TryGetProperty("accesskey", out var keyEl) && keyEl.ValueKind == JsonValueKind.String ? keyEl.GetString() : null;
+                if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(key)) continue;
+
+                string? song = cand.TryGetProperty("song", out var sEl) && sEl.ValueKind == JsonValueKind.String ? sEl.GetString() : null;
+                string? singer = cand.TryGetProperty("singer", out var sgEl) && sgEl.ValueKind == JsonValueKind.String ? sgEl.GetString() : null;
+                if (!IsMetadataCompatible(normTitle, song) || (!string.IsNullOrEmpty(normArtist) && !IsArtistCompatible(normArtist, singer)))
+                    continue;
+
+                double candDur = cand.TryGetProperty("duration", out var dEl) && dEl.TryGetDouble(out double dv) ? dv : 0;
+                double delta = candDur > 0 ? Math.Abs(candDur - track.DurationMs) : 4000.0;
+                if (candDur > 0 && delta > 8000.0) continue;
+
+                if (delta < bestDelta)
+                {
+                    bestDelta = delta;
+                    bestId = id;
+                    bestKey = key;
+                }
+            }
+
+            if (bestId == null || bestKey == null) return (null, null);
+
+            using var dlResp = await _http.GetAsync(
+                $"https://lyrics.kugou.com/download?ver=1&client=pc&id={Uri.EscapeDataString(bestId)}&accesskey={Uri.EscapeDataString(bestKey)}&fmt=krc&charset=utf8",
+                HttpCompletionOption.ResponseHeadersRead,
+                cts.Token);
+            if (!dlResp.IsSuccessStatusCode) return (null, null);
+
+            using var dlJson = await ReadBoundedJsonAsync(dlResp, cts.Token);
+            if (dlJson == null ||
+                !dlJson.RootElement.TryGetProperty("content", out var contentEl) ||
+                contentEl.ValueKind != JsonValueKind.String)
+                return (null, null);
+
+            string? b64 = contentEl.GetString();
+            if (string.IsNullOrWhiteSpace(b64)) return (null, null);
+
+            byte[] encrypted = Convert.FromBase64String(b64);
+            string? rawKrc = LrcParser.DecodeKrcBytes(encrypted);
+            if (string.IsNullOrWhiteSpace(rawKrc)) return (null, null);
+
+            var lines = LrcParser.ParseKrc(rawKrc);
+            if (lines.Count == 0) return (null, null);
+
+            return (new LyricDocument(track.NormalizedKey, true, false, LyricsSourceKind.KugouKrc, lines, 0, TimingQuality.ExactWordTiming), rawKrc);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            TripKugouBreaker();
+            return (null, null);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch
+        {
             return (null, null);
         }
     }

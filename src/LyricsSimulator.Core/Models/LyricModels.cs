@@ -12,7 +12,9 @@ public enum LyricsSourceKind
     Cache,
     LrcLib,
     NetEaseYrc,
-    Plain
+    Plain,
+    KugouKrc,
+    Ttml
 }
 
 public enum TimingQuality
@@ -220,6 +222,8 @@ public sealed class TrackMeta
     public bool IsInstrumental { get; set; }
     public string? RawYrc { get; set; }
     public string? RawPlain { get; set; }
+    public string? RawKrc { get; set; }
+    public string? RawTtml { get; set; }
 }
 
 public sealed class AppSettings
